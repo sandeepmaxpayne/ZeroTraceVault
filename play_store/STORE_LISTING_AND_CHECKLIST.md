@@ -90,18 +90,26 @@ Open **Play Console → Monetize with Play → Products → Subscriptions → Cr
 | **Name** | `Zero-Trace Pro` |
 | **Benefits** | Instant RAM streaming, Turbo Batch 3× + background, unlimited file sizes, Biometrics, Decoy Vault & Stealth Icon |
 
-Inside `vault_pro_subscription`, create **two Base Plans** and **activate** both:
+Inside `vault_pro_subscription`, create **two Base Plans** and **activate** both (structured JSON spec: [`play_store/subscriptions_config.json`](subscriptions_config.json)):
 
-| Base Plan ID | Billing Period | Type | Suggested India Price | Suggested Global (USD) | Optional Offer |
-| --- | --- | --- | --- | --- | --- |
-| `monthly-plan` | `1 month` (`P1M`) | Auto-renewing | `₹119 / month` | `$2.49 / month` | `trial-7d-monthly` (7-day free trial, new subscribers) |
-| `yearly-plan` | `1 year` (`P1Y`) | Auto-renewing | `₹799 / year` | `$19.99 / year` | `trial-7d-yearly` (7-day free trial, new subscribers) |
+| Plan Tier / Base Plan ID | Billing Period | India (`INR`) | Global (`USD`) | Other Countries (Auto-Convert) | Annual Savings (Computed Live in App) | Optional Offer |
+| --- | --- | --- | --- | --- | --- | --- |
+| Free Starter *(no SKU)* | Forever | `₹0` | `$0.00` | Free | — | No payment method |
+| **`monthly-plan`** | `1 month` (`P1M`) | **`₹119 / month`** | **`$2.49 / month`** | Convert from `$2.49 USD` *(or `€2.49 EUR`)* | — | `trial-7d-monthly` (`P7D` free trial, new subscribers) |
+| **`yearly-plan`** | `1 year` (`P1Y`) | **`₹799 / year`** (`~₹67/mo`) | **`$19.99 / year`** (`~$1.67/mo`) | Convert from `$19.99 USD` *(or `€19.99 EUR`)* | **`SAVE 44%`** (`INR`) / **`SAVE 33%`** (`USD`) | `trial-7d-yearly` (`P7D` free trial, new subscribers) |
+| *Optional:* `vault_pro_lifetime` *(one-time product, not wired in app yet)* | One-time | `₹2,499` | `$49.99` | Convert from `$49.99 USD` | Optional paywall anchor | Only create if you want us to wire `ProductType.INAPP` too |
 
+- **How to Apply Global Pricing in Play Console UI:**
+  1. Open `monthly-plan` → **Set prices** → select **All countries / regions** → enter **`$2.49 USD`** → click **Update** (Google Play auto-converts across 170+ local currencies with local tax/rounding rules).
+  2. Override **India** (`IN`) manually to **`₹119.00 INR`** → **Apply** (keeps India PPP pricing exact).
+  3. Repeat for `yearly-plan`: set **All countries / regions** to **`$19.99 USD`**, then override **India** (`IN`) to **`₹799.00 INR`**.
+  4. On **each** base plan, add a **Free Trial** offer (`7 days`, eligibility: *New customer acquisition — never had this subscription*).
+  5. Note on **GST / VAT & Payouts:** India prices in Play Console are tax-inclusive (GST); US prices are typically tax-exclusive. Play deducts its 15% subscription service fee (11% under India alternative billing if enabled) and pays out around the 15th of each month.
 - **Recommended Grace Period:** `7 days` (keeps Pro active during payment retry).
 - **Recommended Account Hold:** `30 days` (matches our `!purchase.isSuspended` check in `BillingManager.kt`).
 - **Prepaid Plans / Pending Transactions:** Enabled (`PendingPurchasesParams` supports UPI AutoPay / pending states).
 - **How the App Aligns Automatically:**
-  - `BillingManager` queries `vault_pro_subscription` (`ProductType.SUBS`), picks live localized prices + currency from `ProductDetails`, prefers a free-trial offer only when Play marks the user eligible, and computes the exact `SAVE X%` badge dynamically from `priceAmountMicros`.
+  - `BillingManager` queries `vault_pro_subscription` (`ProductType.SUBS`), picks live localized prices + currency from `ProductDetails`, prefers a free-trial offer only when Play marks the user eligible, and computes the exact `SAVE X%` badge dynamically from `priceAmountMicros` (so Indian users see **`SAVE 44%`** and USD users accurately see **`SAVE 33%`**).
   - Add your test Gmail account under **Play Console → Setup → License testing** to test free simulated purchases on the **Internal Testing** track.
 
 ---
