@@ -88,4 +88,34 @@ class SubscriptionPolicyTest {
             SubscriptionState(isPro = true, activeBasePlanId = SubscriptionEntitlements.PLAN_MONTHLY).activePlanLabel
         )
     }
+
+    @Test
+    fun yearlySavingsPercentageComputesAccuratelyAndGuardsCurrencyMismatch() {
+        val monthlyInr = com.zerotrace.vault.billing.PlanOfferInfo(
+            basePlanId = SubscriptionEntitlements.PLAN_MONTHLY,
+            offerToken = "tok_m",
+            formattedRecurringPrice = "₹119",
+            billingPeriodIso = "P1M",
+            hasFreeTrial = true,
+            trialPeriodLabel = "7-day",
+            priceAmountMicros = 119_000_000L,
+            priceCurrencyCode = "INR"
+        )
+        val yearlyInr = com.zerotrace.vault.billing.PlanOfferInfo(
+            basePlanId = SubscriptionEntitlements.PLAN_YEARLY,
+            offerToken = "tok_y",
+            formattedRecurringPrice = "₹799",
+            billingPeriodIso = "P1Y",
+            hasFreeTrial = true,
+            trialPeriodLabel = "7-day",
+            priceAmountMicros = 799_000_000L,
+            priceCurrencyCode = "INR"
+        )
+        val yearlyUsd = yearlyInr.copy(priceAmountMicros = 19_990_000L, priceCurrencyCode = "USD")
+
+        // (119*12 - 799) / (119*12) = 629 / 1428 = 44.04% -> 44
+        assertEquals(44, SubscriptionEntitlements.computeYearlySavingsPercent(monthlyInr, yearlyInr))
+        assertEquals(null, SubscriptionEntitlements.computeYearlySavingsPercent(monthlyInr, yearlyUsd))
+        assertEquals(null, SubscriptionEntitlements.computeYearlySavingsPercent(monthlyInr, null))
+    }
 }

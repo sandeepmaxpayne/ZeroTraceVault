@@ -1,5 +1,7 @@
 package com.zerotrace.vault.ui.settings
 
+import android.content.Intent
+import android.net.Uri
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -36,6 +38,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
+import com.zerotrace.vault.billing.SubscriptionEntitlements
 import com.zerotrace.vault.core.crypto.AesGcmGpuEngine
 import com.zerotrace.vault.core.crypto.ComputePreference
 import com.zerotrace.vault.core.crypto.EncryptionSpeedMode
@@ -318,6 +321,18 @@ fun VaultSettingsDialog(
                 }
                 decoySavedMsg?.let {
                     Text(it, style = CryptoBadgeTextStyle, color = MaterialTheme.colorScheme.secondary)
+                }
+
+                HorizontalDivider(color = MaterialTheme.colorScheme.outline, thickness = 0.5.dp)
+
+                OutlinedButton(
+                    onClick = {
+                        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(SubscriptionEntitlements.PRIVACY_POLICY_URL))
+                        runCatching { context.startActivity(intent) }
+                    },
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text("Privacy Policy", style = MaterialTheme.typography.bodySmall)
                 }
             }
         },

@@ -122,12 +122,33 @@ class BillingManager(context: Context) : PurchasesUpdatedListener {
 
         val result = billingClient.queryProductDetails(params)
         if (result.billingResult.responseCode != BillingClient.BillingResponseCode.OK) {
+            _state.update {
+                it.copy(
+                    offersLoaded = true,
+                    errorMessage = "Could not load subscription plans (code ${result.billingResult.responseCode})."
+                )
+            }
             return
         }
 
+        val unfetched = result.unfetchedProductList.firstOrNull {
+            it.productId == SubscriptionEntitlements.PRO_SUBSCRIPTION_ID
+        }
         val details = result.productDetailsList?.firstOrNull {
             it.productId == SubscriptionEntitlements.PRO_SUBSCRIPTION_ID
-        } ?: return
+        }
+        if (details == null) {
+            latestProductDetails = null
+            _state.update {
+                it.copy(
+                    monthlyPlan = null,
+                    yearlyPlan = null,
+                    offersLoaded = true,
+                    unfetchedStatusCode = unfetched?.statusCode
+                )
+            }
+            return
+        }
         latestProductDetails = details
 
         val monthly = resolveBestOffer(details, SubscriptionEntitlements.PLAN_MONTHLY)
@@ -136,7 +157,9 @@ class BillingManager(context: Context) : PurchasesUpdatedListener {
             it.copy(
                 monthlyPlan = monthly,
                 yearlyPlan = yearly,
-                billingReady = true
+                billingReady = true,
+                offersLoaded = true,
+                unfetchedStatusCode = null
             )
         }
     }
@@ -429,7 +452,9 @@ class BillingManager(context: Context) : PurchasesUpdatedListener {
             formattedRecurringPrice = recurring.formattedPrice,
             billingPeriodIso = recurring.billingPeriod,
             hasFreeTrial = freePhase != null,
-            trialPeriodLabel = freePhase?.let { SubscriptionEntitlements.formatIsoPeriod(it.billingPeriod) }
+            trialPeriodLabel = freePhase?.let { SubscriptionEntitlements.formatIsoPeriod(it.billingPeriod) },
+            priceAmountMicros = recurring.priceAmountMicros,
+            priceCurrencyCode = recurring.priceCurrencyCode
         )
     }
 }

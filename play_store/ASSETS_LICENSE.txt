@@ -1,0 +1,14 @@
+Zero-Trace Vault Play Store Visual Assets — Provenance & License Notice
+
+All visual assets in play_store/assets/ were created specifically for Zero-Trace Vault
+(package: com.zerotrace.vault) on December 29, 2026:
+
+- icon_512x512.png: Rendered directly from the app's original Android vector drawables
+  (app/src/main/res/drawable/ic_launcher_background.xml and ic_launcher_foreground.xml).
+- feature_graphic_1024x500.png: Original HTML/SVG composition using the app's palette
+  (#0284C7, #059669, #090B0E, #0F172A, #38BDF8) and system DejaVu fonts.
+- screenshot_1_encrypt.png .. screenshot_5_pro.png: Original UI showcase graphics
+  matching the app's Jetpack Compose screens, using zero third-party stock images,
+  zero external logos, zero watermarks, and zero unlicensed fonts.
+
+Copyright (c) 2026 Zero-Trace Vault project authors. All rights reserved.

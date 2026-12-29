@@ -19,12 +19,29 @@ object SubscriptionEntitlements {
     const val FREE_MAX_FILE_BYTES = 500L * 1024L * 1024L // 500 MiB per file/video on Free tier
     val OFFLINE_GRACE_MS: Long = TimeUnit.DAYS.toMillis(7)
 
-    const val FALLBACK_MONTHLY_PRICE_LABEL = "₹119 / month"
-    const val FALLBACK_YEARLY_PRICE_LABEL = "₹799 / year"
-    const val FALLBACK_YEARLY_EQUIV_LABEL = "~₹67/mo • Save 44%"
+    // Currency-neutral placeholders shown only before Play Billing returns live localized prices
+    const val LOADING_PRICE_LABEL = "Loading localized price…"
+    const val UNAVAILABLE_PRICE_LABEL = "Shown at Google Play checkout"
+
+    const val PRIVACY_POLICY_URL =
+        "https://github.com/sandeepmaxpayne/ZeroTraceVault/blob/main/PRIVACY_POLICY.md"
 
     fun manageSubscriptionsUrl(packageName: String): String =
         "https://play.google.com/store/account/subscriptions?sku=$PRO_SUBSCRIPTION_ID&package=$packageName"
+
+    /**
+     * Dynamically computes the annual discount percentage compared to 12 monthly renewals
+     * when both live offers share the same currency code.
+     */
+    fun computeYearlySavingsPercent(monthly: PlanOfferInfo?, yearly: PlanOfferInfo?): Int? {
+        if (monthly == null || yearly == null) return null
+        if (monthly.priceAmountMicros <= 0L || yearly.priceAmountMicros <= 0L) return null
+        if (!monthly.priceCurrencyCode.equals(yearly.priceCurrencyCode, ignoreCase = true)) return null
+        val annualMonthlyCost = monthly.priceAmountMicros * 12L
+        if (yearly.priceAmountMicros >= annualMonthlyCost) return null
+        val pct = (((annualMonthlyCost - yearly.priceAmountMicros) * 100.0) / annualMonthlyCost).toInt()
+        return pct.takeIf { it in 1..95 }
+    }
 
     /**
      * Checks whether a single file size is permitted under the user's current plan.
@@ -77,7 +94,9 @@ data class PlanOfferInfo(
     val formattedRecurringPrice: String,
     val billingPeriodIso: String,
     val hasFreeTrial: Boolean,
-    val trialPeriodLabel: String? = null
+    val trialPeriodLabel: String? = null,
+    val priceAmountMicros: Long = 0L,
+    val priceCurrencyCode: String = ""
 ) {
     val cycleLabel: String
         get() = SubscriptionEntitlements.formatIsoPeriod(billingPeriodIso)
@@ -89,9 +108,11 @@ data class SubscriptionState(
     val isUsingOfflineCache: Boolean = false,
     val isSuspended: Boolean = false,
     val billingReady: Boolean = false,
+    val offersLoaded: Boolean = false,
     val isLoading: Boolean = false,
     val monthlyPlan: PlanOfferInfo? = null,
     val yearlyPlan: PlanOfferInfo? = null,
+    val unfetchedStatusCode: Int? = null,
     val statusMessage: String? = null,
     val errorMessage: String? = null
 ) {

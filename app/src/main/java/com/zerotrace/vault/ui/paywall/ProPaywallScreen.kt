@@ -95,11 +95,17 @@ fun ProPaywallScreen(
     val monthlyOffer = subState.monthlyPlan
     val selectedOffer = if (selectedPlanId == SubscriptionEntitlements.PLAN_YEARLY) yearlyOffer else monthlyOffer
     val hasLiveTrial = selectedOffer?.hasFreeTrial == true
+    val yearlySavingsPct = SubscriptionEntitlements.computeYearlySavingsPercent(monthlyOffer, yearlyOffer)
 
+    val fallbackLabel = if (subState.offersLoaded) {
+        SubscriptionEntitlements.UNAVAILABLE_PRICE_LABEL
+    } else {
+        SubscriptionEntitlements.LOADING_PRICE_LABEL
+    }
     val yearlyPriceLabel = yearlyOffer?.let { "${it.formattedRecurringPrice} / ${it.cycleLabel}" }
-        ?: SubscriptionEntitlements.FALLBACK_YEARLY_PRICE_LABEL
+        ?: fallbackLabel
     val monthlyPriceLabel = monthlyOffer?.let { "${it.formattedRecurringPrice} / ${it.cycleLabel}" }
-        ?: SubscriptionEntitlements.FALLBACK_MONTHLY_PRICE_LABEL
+        ?: fallbackLabel
 
     Scaffold(
         modifier = Modifier.fillMaxSize(),
@@ -317,16 +323,29 @@ fun ProPaywallScreen(
                     }
                 }
             } else {
+                if (subState.offersLoaded && yearlyOffer == null && monthlyOffer == null) {
+                    VaultCard(
+                        modifier = Modifier.fillMaxWidth(),
+                        containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f)
+                    ) {
+                        val codeHint = subState.unfetchedStatusCode?.let { " (code $it)" } ?: ""
+                        Text(
+                            text = "Subscription plans are currently unavailable from Google Play$codeHint. Please check your connection or try again shortly.",
+                            style = CryptoBadgeTextStyle,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(10.dp)
+                        )
+                    }
+                }
+
                 // Plan Cards
                 PlanOptionCard(
                     title = "Yearly Plan",
-                    badge = "BEST VALUE",
+                    badge = if (yearlySavingsPct != null) "SAVE $yearlySavingsPct%" else "BEST VALUE",
                     price = yearlyPriceLabel,
                     subtitle = buildString {
                         if (yearlyOffer?.hasFreeTrial == true && yearlyOffer.trialPeriodLabel != null) {
                             append("${yearlyOffer.trialPeriodLabel} free trial • ")
-                        } else if (yearlyOffer == null) {
-                            append("${SubscriptionEntitlements.FALLBACK_YEARLY_EQUIV_LABEL} • ")
                         }
                         append("Auto-renews yearly • Cancel anytime")
                     },
@@ -354,7 +373,7 @@ fun ProPaywallScreen(
                             billingManager.launchSubscriptionFlow(activity, selectedPlanId)
                         }
                     },
-                    enabled = !subState.isLoading,
+                    enabled = !subState.isLoading && selectedOffer != null,
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(48.dp),
@@ -371,10 +390,13 @@ fun ProPaywallScreen(
                             color = MaterialTheme.colorScheme.onPrimary
                         )
                     } else {
-                        val ctaText = if (hasLiveTrial && selectedOffer?.trialPeriodLabel != null) {
-                            "Start ${selectedOffer.trialPeriodLabel} Free Trial"
-                        } else {
-                            "Continue with ${if (selectedPlanId == SubscriptionEntitlements.PLAN_YEARLY) "Yearly" else "Monthly"} Pro"
+                        val ctaText = when {
+                            selectedOffer == null && !subState.offersLoaded -> "Loading Google Play Plans…"
+                            selectedOffer == null -> "Plans Not Yet Available"
+                            hasLiveTrial && selectedOffer.trialPeriodLabel != null ->
+                                "Start ${selectedOffer.trialPeriodLabel} Free Trial"
+                            else ->
+                                "Continue with ${if (selectedPlanId == SubscriptionEntitlements.PLAN_YEARLY) "Yearly" else "Monthly"} Pro"
                         }
                         Text(ctaText, fontWeight = FontWeight.SemiBold)
                     }
@@ -382,7 +404,7 @@ fun ProPaywallScreen(
 
                 // Required Google Play subscription auto-renewal & pricing disclosure
                 Text(
-                    text = "Payment is charged to your Google Play account (UPI AutoPay, cards, or net banking). Subscriptions auto-renew unless canceled at least 24 hours before the end of the current period in Google Play > Payments & subscriptions. Exact price and trial eligibility are shown by Google Play before confirmation. Your Google Play billing account is independent from any cloud storage account.",
+                    text = "Payment is charged to your Google Play account. Subscriptions auto-renew unless canceled at least 24 hours before the end of the current period in Google Play > Payments & subscriptions. Exact localized price and trial eligibility are shown by Google Play before confirmation. Your Google Play billing account is independent from any cloud storage account.",
                     style = CryptoBadgeTextStyle,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     textAlign = TextAlign.Center,
@@ -391,7 +413,7 @@ fun ProPaywallScreen(
             }
 
             Row(
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 TextButton(
@@ -399,6 +421,14 @@ fun ProPaywallScreen(
                     onClick = { billingManager.restorePurchases() }
                 ) {
                     Text("Restore Purchases", style = MaterialTheme.typography.bodySmall)
+                }
+                TextButton(
+                    onClick = {
+                        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(SubscriptionEntitlements.PRIVACY_POLICY_URL))
+                        runCatching { context.startActivity(intent) }
+                    }
+                ) {
+                    Text("Privacy Policy", style = MaterialTheme.typography.bodySmall)
                 }
                 if (subState.isSuspended) {
                     TextButton(
