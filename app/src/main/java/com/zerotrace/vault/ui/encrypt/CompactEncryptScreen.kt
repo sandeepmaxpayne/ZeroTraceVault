@@ -20,6 +20,8 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -27,6 +29,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.CloudUpload
 import androidx.compose.material.icons.rounded.CreateNewFolder
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Description
@@ -70,6 +73,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.documentfile.provider.DocumentFile
+import androidx.work.Constraints
+import androidx.work.NetworkType
 import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.workDataOf
@@ -89,7 +94,10 @@ import com.zerotrace.vault.data.container.EncryptionOptions
 import com.zerotrace.vault.data.container.EncryptionOutputItem
 import com.zerotrace.vault.data.container.EncryptionProgress
 import com.zerotrace.vault.data.container.SelectedSourceFile
+import com.zerotrace.vault.data.drive.CloudPathHelper
+import com.zerotrace.vault.data.drive.CloudVaultRepository
 import com.zerotrace.vault.data.drive.LocalVaultStorageProvider
+import com.zerotrace.vault.data.drive.StorageSourceType
 import com.zerotrace.vault.data.prefs.VaultSettings
 import com.zerotrace.vault.data.worker.EncryptionWorker
 import com.zerotrace.vault.ui.components.ComputeEnginePill
@@ -105,14 +113,25 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
+import java.io.FileOutputStream
 import java.util.Collections
 import java.util.Locale
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 
 private enum class OutputTarget(val label: String) {
-    LOCAL_VAULT("Vault"),
-    EXPORT_FOLDER("Save to Folder")
+    LOCAL_VAULT("Local Vault"),
+    EXPORT_FOLDER("Export Folder"),
+    GOOGLE_DRIVE("Google Drive"),
+    WEBDAV_S3("WebDAV / S3");
+
+    val isCloud: Boolean get() = this == GOOGLE_DRIVE || this == WEBDAV_S3
+
+    fun toStorageSource(): StorageSourceType = when (this) {
+        GOOGLE_DRIVE -> StorageSourceType.GOOGLE_DRIVE
+        WEBDAV_S3 -> StorageSourceType.WEBDAV_S3
+        else -> StorageSourceType.LOCAL_VAULT
+    }
 }
 
 /**
@@ -122,6 +141,7 @@ private enum class OutputTarget(val label: String) {
  * - Source file can be ANY format (any MIME type via SAF, zero broad storage permissions)
  * - Select multiple files OR a whole folder
  * - Encrypt One by One OR Combine into Folder & Encrypt
+ * - Save locally, export self-contained .encv, or ship directly to Google Drive / WebDAV / S3
  * - GPU primary (Vulkan -> GLES 3.1) with automatic transparent CPU fallback
  * - Honest Encryption Performance Modes: Battery Saver (64 KB), Hardware Fast (256 KB),
  *   and Pro Turbo Batch (2 MB I/O buffer, 3 parallel files + WorkManager background mode)
@@ -131,9 +151,11 @@ private enum class OutputTarget(val label: String) {
 fun CompactEncryptScreen(
     settings: VaultSettings,
     keyManager: VaultKeyManager,
+    cloudRepository: CloudVaultRepository,
     isPro: Boolean,
     onSpeedModeChange: (EncryptionSpeedMode) -> Unit,
     onRequestProUpgrade: (reason: String?) -> Unit,
+    onOpenCloudSettings: () -> Unit,
     onEncryptionCompleted: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -141,6 +163,7 @@ fun CompactEncryptScreen(
     val scope = rememberCoroutineScope()
     val telemetry by AesGcmGpuEngine.telemetry.collectAsState()
     val isDecoy by VaultSessionManager.isDecoyMode.collectAsState()
+    val cloudCfg by cloudRepository.cloudStore.config.collectAsState()
     val pipelineConfig = resolveEncryptionConfig(settings.encryptionSpeedMode, isPro)
 
     val selectedFiles = remember { mutableStateListOf<SelectedSourceFile>() }
@@ -158,6 +181,7 @@ fun CompactEncryptScreen(
     var progressState by remember { mutableStateOf<EncryptionProgress?>(null) }
     var completedResults by remember { mutableStateOf<List<EncryptionOutputItem>>(emptyList()) }
     var lastExportedSelfContained by remember { mutableStateOf(false) }
+    var lastCloudSummary by remember { mutableStateOf<String?>(null) }
     var backgroundEnqueuedMsg by remember { mutableStateOf<String?>(null) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
 
@@ -262,6 +286,18 @@ fun CompactEncryptScreen(
             exportFolderPicker.launch(null)
             return
         }
+        if (outputTarget == OutputTarget.GOOGLE_DRIVE && !cloudCfg.driveConnected) {
+            RamZeroizer.zero(vmk)
+            errorMessage = "Connect Google Drive in Settings first."
+            onOpenCloudSettings()
+            return
+        }
+        if (outputTarget == OutputTarget.WEBDAV_S3 && !cloudCfg.isRemoteConfigured) {
+            RamZeroizer.zero(vmk)
+            errorMessage = "Configure WebDAV / S3 HTTPS endpoint in Settings first."
+            onOpenCloudSettings()
+            return
+        }
 
         val filesSnapshot = selectedFiles.toList()
         val effectiveOptions = EncryptionOptions(
@@ -272,11 +308,13 @@ fun CompactEncryptScreen(
             embedThumbnails = embedThumbs && isPro,
             ioBufferSizeBytes = pipelineConfig.bufferSizeBytes
         )
+        val cloudSource = outputTarget.toStorageSource()
+        val isCloudTarget = outputTarget.isCloud
 
-        // Pro Turbo Batch background execution via WorkManager (Local Vault output)
-        if (runInBackground && pipelineConfig.allowBackgroundService && outputTarget == OutputTarget.LOCAL_VAULT) {
+        // Pro Turbo Batch background execution via WorkManager (Local Vault OR Cloud Upload)
+        if (runInBackground && pipelineConfig.allowBackgroundService && outputTarget != OutputTarget.EXPORT_FOLDER) {
             RamZeroizer.zero(vmk)
-            val request = OneTimeWorkRequestBuilder<EncryptionWorker>()
+            val builder = OneTimeWorkRequestBuilder<EncryptionWorker>()
                 .setInputData(
                     workDataOf(
                         EncryptionWorker.KEY_URIS to filesSnapshot.map { it.uri.toString() }.toTypedArray(),
@@ -285,15 +323,25 @@ fun CompactEncryptScreen(
                         EncryptionWorker.KEY_STRIP_EXIF to effectiveOptions.stripExif,
                         EncryptionWorker.KEY_FAST_START to effectiveOptions.fastStartMp4,
                         EncryptionWorker.KEY_EMBED_THUMBS to effectiveOptions.embedThumbnails,
-                        EncryptionWorker.KEY_IO_BUFFER_BYTES to effectiveOptions.ioBufferSizeBytes
+                        EncryptionWorker.KEY_IO_BUFFER_BYTES to effectiveOptions.ioBufferSizeBytes,
+                        EncryptionWorker.KEY_OUTPUT_TARGET to cloudSource.name
                     )
                 )
-                .build()
-            WorkManager.getInstance(context).enqueue(request)
+            if (isCloudTarget) {
+                builder.setConstraints(
+                    Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build()
+                )
+            }
+            WorkManager.getInstance(context).enqueue(builder.build())
             selectedFiles.clear()
             errorMessage = null
             completedResults = emptyList()
-            backgroundEnqueuedMsg = "Queued ${filesSnapshot.size} file${if (filesSnapshot.size == 1) "" else "s"} in Turbo Background Service. Check notifications for progress."
+            lastCloudSummary = null
+            backgroundEnqueuedMsg = if (isCloudTarget) {
+                "Queued ${filesSnapshot.size} file${if (filesSnapshot.size == 1) "" else "s"} for background encryption & upload to ${outputTarget.label}. Check notifications."
+            } else {
+                "Queued ${filesSnapshot.size} file${if (filesSnapshot.size == 1) "" else "s"} in Turbo Background Service. Check notifications for progress."
+            }
             onEncryptionCompleted()
             return
         }
@@ -301,47 +349,74 @@ fun CompactEncryptScreen(
         val localStore = LocalVaultStorageProvider(context, isDecoy)
         val exportUri = exportTreeUri
         val exportingToFolder = outputTarget == OutputTarget.EXPORT_FOLDER && exportUri != null
-        val attachKeyFooter = exportingToFolder && !isDecoy
+        val attachKeyFooter = (exportingToFolder || isCloudTarget) && !isDecoy
 
         isEncrypting = true
         errorMessage = null
         backgroundEnqueuedMsg = null
         completedResults = emptyList()
         lastExportedSelfContained = false
+        lastCloudSummary = null
         progressState = EncryptionProgress(0, filesSnapshot.size, "Initializing…", 0L, totalSelectedBytes, telemetry.activeBackend, 0.0)
 
         scope.launch {
             val results = Collections.synchronizedList(mutableListOf<EncryptionOutputItem>())
             var failure: String? = null
             val wroteFooter = AtomicBoolean(false)
+            var uploadedFolderName: String? = null
             withContext(Dispatchers.IO) {
                 try {
                     val portableKeyJson = if (attachKeyFooter) keyManager.exportPortableKeyJson() else null
                     if (effectiveOptions.mode == ContainerMode.BUNDLE_FOLDER) {
-                        val safeName = "${EncvChunkEncryptor.sanitizeFileName(effectiveOptions.folderName)}.encv"
-                        val outStream = if (exportingToFolder && exportUri != null) {
-                            val tree = DocumentFile.fromTreeUri(context, exportUri)
-                                ?: error("Cannot access export folder")
-                            val created = tree.createFile("application/octet-stream", safeName)
-                                ?: error("Unable to create $safeName")
-                            context.contentResolver.openOutputStream(created.uri)
-                                ?: error("Unable to write to $safeName")
-                        } else {
-                            localStore.openContainerOutputStream(localStore.allocateNewContainerFile())
-                        }
-                        outStream.use { out ->
-                            val item = EncvChunkEncryptor.encryptFolderBundle(
-                                context, filesSnapshot, out, vmk, effectiveOptions
-                            ) { prog -> progressState = prog }
-                            if (portableKeyJson != null) {
-                                EncvKeyFooter.writeFooter(out, portableKeyJson)
-                                out.flush()
-                                wroteFooter.set(true)
+                        if (isCloudTarget) {
+                            val tempFile = cloudRepository.allocateTempCiphertextFile()
+                            try {
+                                val item = FileOutputStream(tempFile).use { out ->
+                                    val encrypted = EncvChunkEncryptor.encryptFolderBundle(
+                                        context, filesSnapshot, out, vmk, effectiveOptions
+                                    ) { prog -> progressState = prog }
+                                    if (portableKeyJson != null) {
+                                        EncvKeyFooter.writeFooter(out, portableKeyJson)
+                                        out.flush()
+                                        wroteFooter.set(true)
+                                    }
+                                    encrypted
+                                }
+                                val opaque = CloudPathHelper.generateOpaqueEncvName()
+                                val upRes = cloudRepository.uploadEncryptedFile(cloudSource, tempFile, opaque) { up, total ->
+                                    progressState = EncryptionProgress(0, 1, "Uploading to ${outputTarget.label}…", up, total, item.backendUsed, 0.0)
+                                }
+                                uploadedFolderName = upRes.folderPath
+                                results.add(item.copy(outputName = opaque, encryptedBytes = upRes.uploadedBytes))
+                            } finally {
+                                tempFile.delete()
                             }
-                            results.add(item)
+                        } else {
+                            val safeName = "${EncvChunkEncryptor.sanitizeFileName(effectiveOptions.folderName)}.encv"
+                            val outStream = if (exportingToFolder && exportUri != null) {
+                                val tree = DocumentFile.fromTreeUri(context, exportUri)
+                                    ?: error("Cannot access export folder")
+                                val created = tree.createFile("application/octet-stream", safeName)
+                                    ?: error("Unable to create $safeName")
+                                context.contentResolver.openOutputStream(created.uri)
+                                    ?: error("Unable to write to $safeName")
+                            } else {
+                                localStore.openContainerOutputStream(localStore.allocateNewContainerFile())
+                            }
+                            outStream.use { out ->
+                                val item = EncvChunkEncryptor.encryptFolderBundle(
+                                    context, filesSnapshot, out, vmk, effectiveOptions
+                                ) { prog -> progressState = prog }
+                                if (portableKeyJson != null) {
+                                    EncvKeyFooter.writeFooter(out, portableKeyJson)
+                                    out.flush()
+                                    wroteFooter.set(true)
+                                }
+                                results.add(item)
+                            }
                         }
-                    } else if (pipelineConfig.maxConcurrentFiles > 1 && filesSnapshot.size > 1) {
-                        // Pro Turbo Batch: parallel multi-file encryption capped by maxConcurrentFiles (3)
+                    } else if (pipelineConfig.maxConcurrentFiles > 1 && filesSnapshot.size > 1 && !isCloudTarget) {
+                        // Pro Turbo Batch: parallel multi-file local/SAF encryption capped by maxConcurrentFiles (3)
                         val semaphore = Semaphore(pipelineConfig.maxConcurrentFiles)
                         val totalDone = AtomicLong(0L)
                         val lastSeen = Collections.synchronizedMap(mutableMapOf<Int, Long>())
@@ -384,27 +459,56 @@ fun CompactEncryptScreen(
                         }
                     } else {
                         filesSnapshot.forEachIndexed { idx, src ->
-                            val safeName = "${EncvChunkEncryptor.sanitizeFileName(src.displayName)}.encv"
-                            val outStream = if (exportingToFolder && exportUri != null) {
-                                val tree = DocumentFile.fromTreeUri(context, exportUri)
-                                    ?: error("Cannot access export folder")
-                                val created = tree.createFile("application/octet-stream", safeName)
-                                    ?: error("Unable to create $safeName")
-                                context.contentResolver.openOutputStream(created.uri)
-                                    ?: error("Unable to write to $safeName")
-                            } else {
-                                localStore.openContainerOutputStream(localStore.allocateNewContainerFile())
-                            }
-                            outStream.use { out ->
-                                val item = EncvChunkEncryptor.encryptSingleFile(
-                                    context, src, out, vmk, effectiveOptions, idx, filesSnapshot.size
-                                ) { prog -> progressState = prog }
-                                if (portableKeyJson != null) {
-                                    EncvKeyFooter.writeFooter(out, portableKeyJson)
-                                    out.flush()
-                                    wroteFooter.set(true)
+                            if (isCloudTarget) {
+                                val tempFile = cloudRepository.allocateTempCiphertextFile()
+                                try {
+                                    val item = FileOutputStream(tempFile).use { out ->
+                                        val encrypted = EncvChunkEncryptor.encryptSingleFile(
+                                            context, src, out, vmk, effectiveOptions, idx, filesSnapshot.size
+                                        ) { prog -> progressState = prog }
+                                        if (portableKeyJson != null) {
+                                            EncvKeyFooter.writeFooter(out, portableKeyJson)
+                                            out.flush()
+                                            wroteFooter.set(true)
+                                        }
+                                        encrypted
+                                    }
+                                    val opaque = CloudPathHelper.generateOpaqueEncvName()
+                                    val upRes = cloudRepository.uploadEncryptedFile(cloudSource, tempFile, opaque) { up, total ->
+                                        progressState = EncryptionProgress(
+                                            idx, filesSnapshot.size,
+                                            "Uploading ${idx + 1}/${filesSnapshot.size} → ${outputTarget.label}",
+                                            up, total, item.backendUsed, 0.0
+                                        )
+                                    }
+                                    uploadedFolderName = upRes.folderPath
+                                    results.add(item.copy(outputName = opaque, encryptedBytes = upRes.uploadedBytes))
+                                } finally {
+                                    tempFile.delete()
                                 }
-                                results.add(item)
+                            } else {
+                                val safeName = "${EncvChunkEncryptor.sanitizeFileName(src.displayName)}.encv"
+                                val outStream = if (exportingToFolder && exportUri != null) {
+                                    val tree = DocumentFile.fromTreeUri(context, exportUri)
+                                        ?: error("Cannot access export folder")
+                                    val created = tree.createFile("application/octet-stream", safeName)
+                                        ?: error("Unable to create $safeName")
+                                    context.contentResolver.openOutputStream(created.uri)
+                                        ?: error("Unable to write to $safeName")
+                                } else {
+                                    localStore.openContainerOutputStream(localStore.allocateNewContainerFile())
+                                }
+                                outStream.use { out ->
+                                    val item = EncvChunkEncryptor.encryptSingleFile(
+                                        context, src, out, vmk, effectiveOptions, idx, filesSnapshot.size
+                                    ) { prog -> progressState = prog }
+                                    if (portableKeyJson != null) {
+                                        EncvKeyFooter.writeFooter(out, portableKeyJson)
+                                        out.flush()
+                                        wroteFooter.set(true)
+                                    }
+                                    results.add(item)
+                                }
                             }
                         }
                     }
@@ -421,6 +525,9 @@ fun CompactEncryptScreen(
                 errorMessage = failure
             } else {
                 lastExportedSelfContained = wroteFooter.get()
+                if (isCloudTarget && uploadedFolderName != null) {
+                    lastCloudSummary = "Uploaded to ${outputTarget.label} / $uploadedFolderName/ (0 local copy kept • ECKEYF01 attached)."
+                }
                 completedResults = results.toList()
                 selectedFiles.clear()
                 onEncryptionCompleted()
@@ -666,9 +773,11 @@ fun CompactEncryptScreen(
                         }
                     }
 
-                    // Destination row
+                    // Destination row (scrollable for compact screens)
                     Row(
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
@@ -691,7 +800,19 @@ fun CompactEncryptScreen(
                                 outputTarget = OutputTarget.EXPORT_FOLDER
                             }
                         }
-                        if (outputTarget == OutputTarget.LOCAL_VAULT) {
+                        CompactOptionChip(
+                            label = if (cloudCfg.driveConnected) "Google Drive" else "Drive (Setup)",
+                            selected = outputTarget == OutputTarget.GOOGLE_DRIVE
+                        ) {
+                            outputTarget = OutputTarget.GOOGLE_DRIVE
+                        }
+                        CompactOptionChip(
+                            label = if (cloudCfg.isRemoteConfigured) cloudCfg.remoteProtocol.label else "WebDAV / S3",
+                            selected = outputTarget == OutputTarget.WEBDAV_S3
+                        ) {
+                            outputTarget = OutputTarget.WEBDAV_S3
+                        }
+                        if (outputTarget != OutputTarget.EXPORT_FOLDER) {
                             CompactOptionChip(
                                 label = if (isPro && pipelineConfig.allowBackgroundService) "Background" else "BG • PRO",
                                 selected = runInBackground && pipelineConfig.allowBackgroundService
@@ -705,6 +826,57 @@ fun CompactEncryptScreen(
                                     runInBackground = !runInBackground
                                 }
                             }
+                        }
+                    }
+
+                    // Cloud destination status strip
+                    if (outputTarget.isCloud) {
+                        val isDrive = outputTarget == OutputTarget.GOOGLE_DRIVE
+                        val ready = if (isDrive) cloudCfg.driveConnected else cloudCfg.isRemoteConfigured
+                        val folderLabel = if (isDrive) cloudCfg.driveFolderName else cloudCfg.remoteFolderName
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(
+                                    if (ready) MaterialTheme.colorScheme.secondary.copy(alpha = 0.08f)
+                                    else MaterialTheme.colorScheme.primary.copy(alpha = 0.08f)
+                                )
+                                .padding(horizontal = 9.dp, vertical = 6.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Icon(
+                                    Icons.Rounded.CloudUpload,
+                                    contentDescription = null,
+                                    tint = if (ready) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(15.dp)
+                                )
+                                Spacer(Modifier.width(6.dp))
+                                Text(
+                                    text = if (ready) {
+                                        "${outputTarget.label} / $folderLabel/ • 0 local copy • ECKEYF01"
+                                    } else {
+                                        "${outputTarget.label} not connected yet"
+                                    },
+                                    style = CryptoBadgeTextStyle,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            Text(
+                                text = if (ready) "Settings" else "Configure",
+                                style = CryptoBadgeTextStyle.copy(fontWeight = FontWeight.Bold),
+                                color = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier
+                                    .clickable { onOpenCloudSettings() }
+                                    .padding(start = 8.dp)
+                            )
                         }
                     }
                 }
@@ -841,10 +1013,12 @@ fun CompactEncryptScreen(
                             color = MaterialTheme.colorScheme.onSurface
                         )
                         Text(
-                            text = if (lastExportedSelfContained) {
-                                "Self-contained .encv saved (ECKEYF01 footer) — decryptable after reinstall using your password or 12-word recovery phrase."
-                            } else {
-                                "Tip: Original source files remain untouched until you delete them in Files/Gallery for safety."
+                            text = when {
+                                lastCloudSummary != null -> lastCloudSummary!!
+                                lastExportedSelfContained ->
+                                    "Self-contained .encv saved (ECKEYF01 footer) — decryptable after reinstall using your password or 12-word recovery phrase."
+                                else ->
+                                    "Tip: Original source files remain untouched until you delete them in Files/Gallery for safety."
                             },
                             style = CryptoBadgeTextStyle,
                             color = MaterialTheme.colorScheme.onSurfaceVariant

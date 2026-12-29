@@ -4,6 +4,9 @@ import android.app.Application
 import com.zerotrace.vault.billing.BillingManager
 import com.zerotrace.vault.core.crypto.AesGcmGpuEngine
 import com.zerotrace.vault.core.security.VaultSessionManager
+import com.zerotrace.vault.data.drive.CloudVaultRepository
+import com.zerotrace.vault.data.drive.CloudVaultStore
+import com.zerotrace.vault.data.drive.GoogleDriveAuthManager
 import com.zerotrace.vault.ui.gallery.RamThumbnailLoader
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -16,14 +19,29 @@ class VaultApplication : Application() {
     lateinit var billingManager: BillingManager
         private set
 
+    lateinit var cloudStore: CloudVaultStore
+        private set
+
+    lateinit var driveAuthManager: GoogleDriveAuthManager
+        private set
+
+    lateinit var cloudRepository: CloudVaultRepository
+        private set
+
     override fun onCreate() {
         super.onCreate()
         billingManager = BillingManager(this)
+        cloudStore = CloudVaultStore(this)
+        driveAuthManager = GoogleDriveAuthManager(this, cloudStore)
+        cloudRepository = CloudVaultRepository(this, cloudStore, driveAuthManager)
         // Clear RAM thumbnail cache automatically whenever VMK is wiped or locked
         VaultSessionManager.registerOnLockListener {
             RamThumbnailLoader.clearAll()
         }
-        // Probe & self-test GPU compute engine (Vulkan -> GLES 3.1 -> CPU fallback) asynchronously
+        // Load encrypted cloud configuration & probe GPU engine asynchronously
+        appScope.launch {
+            cloudStore.load()
+        }
         appScope.launch {
             AesGcmGpuEngine.initialize()
         }

@@ -7,6 +7,7 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -25,6 +26,7 @@ import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
@@ -39,6 +41,7 @@ import androidx.compose.material.icons.rounded.InsertDriveFile
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.PlayCircle
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.UploadFile
 import androidx.compose.material.icons.rounded.ViewAgenda
 import androidx.compose.material.icons.rounded.Visibility
@@ -92,7 +95,9 @@ import com.zerotrace.vault.data.container.EncvFormat
 import com.zerotrace.vault.data.container.EncvHeader
 import com.zerotrace.vault.data.container.EncvHeaderParser
 import com.zerotrace.vault.data.container.EncvKeyFooter
+import com.zerotrace.vault.data.drive.CloudVaultRepository
 import com.zerotrace.vault.data.drive.LocalVaultStorageProvider
+import com.zerotrace.vault.data.drive.StorageProvider
 import com.zerotrace.vault.data.drive.StorageSourceType
 import com.zerotrace.vault.data.drive.VaultItemDescriptor
 import com.zerotrace.vault.ui.components.StatusPill
@@ -106,7 +111,6 @@ import kotlinx.coroutines.withContext
 import java.util.Locale
 
 /**
- * Screen 2 from Blueprint v4 (Section 8C):
  * Encrypted Cloud & Local Vault Gallery with storage chips (Local | Google Drive | WebDAV/S3),
  * RAM-only thumbnails, Privacy Blur, folder bundle inspection, single-entry random-access
  * decryption, self-contained `.encv` (`ECKEYF01`) export/import cross-install unlock,
@@ -116,8 +120,10 @@ import java.util.Locale
 fun EncryptedCloudGalleryScreen(
     refreshToken: Int,
     keyManager: VaultKeyManager,
+    cloudRepository: CloudVaultRepository,
     isPro: Boolean = false,
     onRequestProUpgrade: (reason: String?) -> Unit = {},
+    onOpenCloudSettings: () -> Unit = {},
     onPlayMedia: (VaultItemDescriptor) -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -125,6 +131,7 @@ fun EncryptedCloudGalleryScreen(
     val scope = rememberCoroutineScope()
     val isDecoy by VaultSessionManager.isDecoyMode.collectAsState()
     val privacyBlur by VaultSessionManager.privacyBlurEnabled.collectAsState()
+    val cloudCfg by cloudRepository.cloudStore.config.collectAsState()
 
     var selectedSource by remember { mutableStateOf(StorageSourceType.LOCAL_VAULT) }
     var isGridView by remember { mutableStateOf(true) }
@@ -166,6 +173,16 @@ fun EncryptedCloudGalleryScreen(
 
     val localStore = remember(isDecoy) { LocalVaultStorageProvider(context, isDecoy) }
 
+    suspend fun resolveProviderFor(source: StorageSourceType): StorageProvider? =
+        if (source == StorageSourceType.LOCAL_VAULT) localStore
+        else cloudRepository.getConfiguredProvider(source)
+
+    val isSelectedCloudConfigured = when (selectedSource) {
+        StorageSourceType.LOCAL_VAULT -> true
+        StorageSourceType.GOOGLE_DRIVE -> cloudCfg.driveConnected
+        StorageSourceType.WEBDAV_S3 -> cloudCfg.isRemoteConfigured
+    }
+
     fun zeroForeignSession() {
         unlockedForeignSession?.let { RamZeroizer.zero(it.second) }
         unlockedForeignSession = null
@@ -190,16 +207,25 @@ fun EncryptedCloudGalleryScreen(
     }
 
     suspend fun reload(): List<VaultItemDescriptor> {
-        if (selectedSource != StorageSourceType.LOCAL_VAULT) {
+        if (!isSelectedCloudConfigured) {
             items = emptyList()
             return emptyList()
         }
         isLoading = true
         val vmk = VaultSessionManager.borrowVmkCopy()
-        var loaded: List<VaultItemDescriptor> = items
+        var loaded: List<VaultItemDescriptor> = emptyList()
         if (vmk != null) {
             loaded = try {
-                localStore.listDecryptedHeaders(vmk)
+                runCatching {
+                    if (selectedSource == StorageSourceType.LOCAL_VAULT) {
+                        localStore.listDecryptedHeaders(vmk)
+                    } else {
+                        cloudRepository.listDecryptedRemoteItems(selectedSource, vmk)
+                    }
+                }.getOrElse {
+                    statusMessage = "Failed to load ${selectedSource.label}: ${it.message}"
+                    emptyList()
+                }
             } finally {
                 RamZeroizer.zero(vmk)
             }
@@ -209,11 +235,11 @@ fun EncryptedCloudGalleryScreen(
         return loaded
     }
 
-    LaunchedEffect(selectedSource, refreshToken, isDecoy) {
+    LaunchedEffect(selectedSource, refreshToken, isDecoy, cloudCfg.driveConnected, cloudCfg.driveFolderName, cloudCfg.remoteEndpointUrl, cloudCfg.remoteFolderName, cloudCfg.remoteProtocol) {
         reload()
     }
 
-    // SAF CreateDocument for single file decryption (supports active session VMK or owned foreignVmk)
+    // SAF CreateDocument for single file decryption (supports local & remote providers + foreignVmk)
     val saveSingleLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument("*/*")
     ) { destUri: Uri? ->
@@ -232,7 +258,9 @@ fun EncryptedCloudGalleryScreen(
             statusMessage = "Decrypting…"
             val msg = withContext(Dispatchers.IO) {
                 try {
-                    val reader = EncvExtractor.RangeReader { s, e -> localStore.readByteRange(item.id, s, e) }
+                    val provider = resolveProviderFor(item.source)
+                        ?: error("${item.source.label} is not connected.")
+                    val reader = EncvExtractor.RangeReader { s, e -> provider.readByteRange(item.id, s, e) }
                     val plainStart = bundleEntry?.plainOffset ?: 0L
                     val plainLen = bundleEntry?.sizeBytes ?: header.plainSize
                     val out = context.contentResolver.openOutputStream(destUri)
@@ -273,7 +301,9 @@ fun EncryptedCloudGalleryScreen(
                     val rootDoc = DocumentFile.fromTreeUri(context, treeUri)
                         ?: error("Cannot access chosen folder")
                     val folderDoc = rootDoc.createDirectory(manifest.folderName) ?: rootDoc
-                    val reader = EncvExtractor.RangeReader { s, e -> localStore.readByteRange(item.id, s, e) }
+                    val provider = resolveProviderFor(item.source)
+                        ?: error("${item.source.label} is not connected.")
+                    val reader = EncvExtractor.RangeReader { s, e -> provider.readByteRange(item.id, s, e) }
                     var totalWritten = 0L
                     manifest.entries.forEach { entry ->
                         val parts = entry.relativePath.split('/')
@@ -315,11 +345,36 @@ fun EncryptedCloudGalleryScreen(
             statusMessage = "Exporting self-contained .encv…"
             val msg = withContext(Dispatchers.IO) {
                 runCatching {
-                    val srcFile = localStore.getFile(item.id)
                     val portableKey = if (!isDecoy) keyManager.exportPortableKeyJson() else null
-                    val selfContained = context.contentResolver.openOutputStream(destUri)?.use { out ->
-                        EncvKeyFooter.copyAsSelfContained(srcFile, out, portableKey)
-                    } ?: error("Unable to open destination file")
+                    val selfContained = if (item.source == StorageSourceType.LOCAL_VAULT) {
+                        val srcFile = localStore.getFile(item.id)
+                        context.contentResolver.openOutputStream(destUri)?.use { out ->
+                            EncvKeyFooter.copyAsSelfContained(srcFile, out, portableKey)
+                        } ?: error("Unable to open destination file")
+                    } else {
+                        val provider = resolveProviderFor(item.source)
+                            ?: error("${item.source.label} is not connected.")
+                        val hasFooter = item.hasKeyFooter || cloudRepository.hasRemoteKeyFooter(provider, item)
+                        context.contentResolver.openOutputStream(destUri)?.use { out ->
+                            var cursor = 0L
+                            val step = 1024L * 1024L
+                            while (cursor < item.encryptedSizeBytes) {
+                                val end = minOf(cursor + step - 1L, item.encryptedSizeBytes - 1L)
+                                val chunk = provider.readByteRange(item.id, cursor, end)
+                                if (chunk.isEmpty()) break
+                                out.write(chunk)
+                                cursor += chunk.size
+                            }
+                            if (!hasFooter && portableKey != null) {
+                                EncvKeyFooter.writeFooter(out, portableKey)
+                                out.flush()
+                                true
+                            } else {
+                                out.flush()
+                                hasFooter
+                            }
+                        } ?: error("Unable to open destination file")
+                    }
                     if (selfContained) {
                         "Exported self-contained .encv — decryptable after reinstall with your password or 12-word phrase."
                     } else {
@@ -380,6 +435,7 @@ fun EncryptedCloudGalleryScreen(
                     }.getOrElse { Triple("Import failed: ${it.message}", null, false) }
                 }
                 statusMessage = msg
+                selectedSource = StorageSourceType.LOCAL_VAULT
                 val refreshed = reload()
                 if (needsFooterUnlock && importedName != null) {
                     refreshed.firstOrNull { it.id == importedName }?.let { importedItem ->
@@ -413,7 +469,8 @@ fun EncryptedCloudGalleryScreen(
                 scope.launch {
                     val manifest = withContext(Dispatchers.IO) {
                         try {
-                            val reader = EncvExtractor.RangeReader { s, e -> localStore.readByteRange(item.id, s, e) }
+                            val provider = resolveProviderFor(item.source) ?: return@withContext null
+                            val reader = EncvExtractor.RangeReader { s, e -> provider.readByteRange(item.id, s, e) }
                             EncvExtractor.readBundleManifest(header, vmk, reader)
                         } catch (_: Throwable) {
                             null
@@ -459,7 +516,12 @@ fun EncryptedCloudGalleryScreen(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            Row(
+                modifier = Modifier
+                    .weight(1f)
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
                 StorageSourceType.entries.forEach { src ->
                     FilterChip(
                         selected = selectedSource == src,
@@ -480,6 +542,17 @@ fun EncryptedCloudGalleryScreen(
                 }
             }
             Row {
+                IconButton(
+                    onClick = { scope.launch { reload() } },
+                    modifier = Modifier.size(30.dp)
+                ) {
+                    Icon(
+                        Icons.Rounded.Refresh,
+                        contentDescription = "Refresh vault",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
                 IconButton(
                     onClick = { importEncvLauncher.launch(arrayOf("*/*")) },
                     modifier = Modifier.size(30.dp)
@@ -537,7 +610,8 @@ fun EncryptedCloudGalleryScreen(
             }
         }
 
-        if (selectedSource != StorageSourceType.LOCAL_VAULT) {
+        if (!isSelectedCloudConfigured) {
+            val isDrive = selectedSource == StorageSourceType.GOOGLE_DRIVE
             VaultCard(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -548,7 +622,7 @@ fun EncryptedCloudGalleryScreen(
                         .fillMaxWidth()
                         .padding(22.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     Icon(
                         Icons.Rounded.CloudOff,
@@ -557,15 +631,22 @@ fun EncryptedCloudGalleryScreen(
                         modifier = Modifier.size(30.dp)
                     )
                     Text(
-                        text = "${selectedSource.label} Adapter Ready",
+                        text = if (isDrive) "Connect Google Drive" else "Configure WebDAV / S3",
                         style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold)
                     )
                     Text(
-                        text = "Direct HTTPS Range client (bytes=0-16459 header thumbnails + 256 KB stream chunks) is built in. Connect your OAuth2 token or WebDAV/S3 HTTPS endpoint to browse remote .encv containers with zero relay server.",
+                        text = if (isDrive) {
+                            "Uses least-privilege drive.file scope only — Zero-Trace Vault can access solely the encrypted .encv files inside your app-created folder (default ZeroTraceVault/). Zero plaintext or local copies kept."
+                        } else {
+                            "Connect Nextcloud, OwnCloud, Synology NAS, AWS S3, Cloudflare R2, Backblaze B2, or MinIO over HTTPS. Credentials are encrypted with Android Keystore AES-256-GCM."
+                        },
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         textAlign = TextAlign.Center
                     )
+                    Button(onClick = onOpenCloudSettings) {
+                        Text("Configure ${selectedSource.label}")
+                    }
                 }
             }
         } else if (isLoading) {
@@ -839,14 +920,18 @@ fun EncryptedCloudGalleryScreen(
                             var unwrappedVmk: ByteArray? = null
                             var parsedHeader: EncvHeader? = null
                             var bundleManifest: EncvBundleCodec.BundleManifest? = null
-                            val errMsg = withContext(Dispatchers.Default) {
+                            val errMsg = withContext(Dispatchers.IO) {
                                 try {
-                                    val srcFile = localStore.getFile(target.id)
-                                    val footerJson = EncvKeyFooter.readFooterJson(srcFile)
-                                        ?: return@withContext "No valid ECKEYF01 key footer found."
+                                    val provider = resolveProviderFor(target.source)
+                                        ?: return@withContext "${target.source.label} is not connected."
+                                    val footerJson = if (target.source == StorageSourceType.LOCAL_VAULT) {
+                                        EncvKeyFooter.readFooterJson(localStore.getFile(target.id))
+                                    } else {
+                                        cloudRepository.readRemoteFooterJson(provider, target)
+                                    } ?: return@withContext "No valid ECKEYF01 key footer found."
                                     val vmk = EncvKeyFooter.unwrapVmkFromFooter(footerJson, credChars)
                                         ?: return@withContext "Password or 12-word phrase did not match this .encv file."
-                                    val hdrBytes = localStore.readByteRange(
+                                    val hdrBytes = provider.readByteRange(
                                         target.id, 0L, (EncvFormat.HEADER_SIZE - 1).toLong()
                                     )
                                     val header = try {
@@ -857,7 +942,7 @@ fun EncryptedCloudGalleryScreen(
                                     }
                                     if (header.metadata.mode == ContainerMode.BUNDLE_FOLDER) {
                                         val reader = EncvExtractor.RangeReader { s, e ->
-                                            localStore.readByteRange(target.id, s, e)
+                                            provider.readByteRange(target.id, s, e)
                                         }
                                         val manifest = try {
                                             EncvExtractor.readBundleManifest(header, vmk, reader)
@@ -959,7 +1044,7 @@ fun EncryptedCloudGalleryScreen(
             title = { Text("Delete Encrypted Container?") },
             text = {
                 Text(
-                    "Permanently remove \"$label\" from this vault? This cannot be undone.",
+                    "Permanently remove \"$label\" from ${target.source.label}? This cannot be undone.",
                     style = MaterialTheme.typography.bodySmall
                 )
             },
@@ -970,7 +1055,14 @@ fun EncryptedCloudGalleryScreen(
                 Button(onClick = {
                     itemToDelete = null
                     scope.launch {
-                        localStore.deleteItem(target.id)
+                        val ok = withContext(Dispatchers.IO) {
+                            runCatching {
+                                resolveProviderFor(target.source)?.deleteItem(target.id) ?: false
+                            }.getOrDefault(false)
+                        }
+                        if (!ok) {
+                            statusMessage = "Could not delete \"$label\" from ${target.source.label}."
+                        }
                         reload()
                     }
                 }) { Text("Delete") }

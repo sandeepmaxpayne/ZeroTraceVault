@@ -1,8 +1,11 @@
 package com.zerotrace.vault.ui.settings
 
+import android.app.Activity
 import android.content.Intent
 import android.net.Uri
-import androidx.compose.foundation.background
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.IntentSenderRequest
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -16,7 +19,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
@@ -44,6 +46,11 @@ import com.zerotrace.vault.core.crypto.ComputePreference
 import com.zerotrace.vault.core.crypto.EncryptionSpeedMode
 import com.zerotrace.vault.core.crypto.VaultKeyManager
 import com.zerotrace.vault.core.security.RamZeroizer
+import com.zerotrace.vault.core.security.findActivity
+import com.zerotrace.vault.data.drive.CloudPathHelper
+import com.zerotrace.vault.data.drive.CloudVaultRepository
+import com.zerotrace.vault.data.drive.DriveAuthOutcome
+import com.zerotrace.vault.data.drive.RemoteProtocol
 import com.zerotrace.vault.data.prefs.VaultPreferences
 import com.zerotrace.vault.data.prefs.VaultSettings
 import com.zerotrace.vault.ui.components.ComputeEnginePill
@@ -59,6 +66,7 @@ import kotlinx.coroutines.withContext
 /**
  * Compact Vault Settings modal allowing switching between:
  * - Subscription status & Upgrade / Manage entry point
+ * - Zero-Knowledge Cloud Storage (Google Drive `drive.file` + WebDAV / S3-compatible HTTPS)
  * - Honest Encryption Performance Modes (Battery Saver / Hardware Fast Free; Turbo Batch Pro)
  * - Light Daylight (default) & Dark OLED themes
  * - GPU Primary (Vulkan -> GLES 3.1 -> CPU) vs CPU Only compute preferences
@@ -69,6 +77,7 @@ fun VaultSettingsDialog(
     settings: VaultSettings,
     prefs: VaultPreferences,
     keyManager: VaultKeyManager,
+    cloudRepository: CloudVaultRepository,
     isPro: Boolean,
     activePlanLabel: String,
     onRequestProUpgrade: (reason: String?) -> Unit,
@@ -77,9 +86,57 @@ fun VaultSettingsDialog(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val telemetry by AesGcmGpuEngine.telemetry.collectAsState()
+    val cloudCfg by cloudRepository.cloudStore.config.collectAsState()
 
     var decoyPin by remember { mutableStateOf("") }
     var decoySavedMsg by remember { mutableStateOf<String?>(null) }
+
+    // Google Drive state
+    var driveFolderInput by remember(cloudCfg.driveFolderName) { mutableStateOf(cloudCfg.driveFolderName) }
+    var driveStatusMsg by remember { mutableStateOf<String?>(null) }
+    var driveBusy by remember { mutableStateOf(false) }
+
+    // WebDAV / S3 state
+    var remoteProtocol by remember(cloudCfg.remoteProtocol) { mutableStateOf(cloudCfg.remoteProtocol) }
+    var remoteEndpoint by remember(cloudCfg.remoteEndpointUrl) { mutableStateOf(cloudCfg.remoteEndpointUrl) }
+    var remoteFolder by remember(cloudCfg.remoteFolderName) { mutableStateOf(cloudCfg.remoteFolderName) }
+    var wdUser by remember(cloudCfg.webdavUsername) { mutableStateOf(cloudCfg.webdavUsername) }
+    var wdPass by remember(cloudCfg.webdavPassword) { mutableStateOf(cloudCfg.webdavPassword) }
+    var wdBearer by remember(cloudCfg.webdavBearerToken) { mutableStateOf(cloudCfg.webdavBearerToken) }
+    var s3Bucket by remember(cloudCfg.s3Bucket) { mutableStateOf(cloudCfg.s3Bucket) }
+    var s3Region by remember(cloudCfg.s3Region) { mutableStateOf(cloudCfg.s3Region) }
+    var s3AccessKey by remember(cloudCfg.s3AccessKey) { mutableStateOf(cloudCfg.s3AccessKey) }
+    var s3SecretKey by remember(cloudCfg.s3SecretKey) { mutableStateOf(cloudCfg.s3SecretKey) }
+    var remoteStatusMsg by remember { mutableStateOf<String?>(null) }
+    var remoteBusy by remember { mutableStateOf(false) }
+
+    val driveConsentLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartIntentSenderForResult()
+    ) { result ->
+        if (result.resultCode != Activity.RESULT_OK) {
+            driveBusy = false
+            driveStatusMsg = "Google Drive consent canceled."
+            return@rememberLauncherForActivityResult
+        }
+        scope.launch {
+            val outcome = cloudRepository.driveAuth.handleConsentResult(context, result.data)
+            when (outcome) {
+                is DriveAuthOutcome.Authorized -> {
+                    val sanitized = CloudPathHelper.sanitizeFolderName(driveFolderInput)
+                    cloudRepository.cloudStore.update {
+                        it.copy(driveConnected = true, driveFolderName = sanitized, driveFolderId = null)
+                    }
+                    val testMsg = runCatching {
+                        cloudRepository.createDriveClient(outcome.accessToken).testConnection()
+                    }.getOrElse { "Authorized, folder check failed: ${it.message}" }
+                    driveStatusMsg = testMsg
+                }
+                is DriveAuthOutcome.Failed -> driveStatusMsg = outcome.message
+                is DriveAuthOutcome.ResolutionRequired -> driveStatusMsg = "Additional consent required."
+            }
+            driveBusy = false
+        }
+    }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -149,6 +206,299 @@ fun VaultSettingsDialog(
                             shape = RoundedCornerShape(8.dp)
                         ) {
                             Text(if (isPro) "Manage" else "Upgrade", style = CryptoBadgeTextStyle)
+                        }
+                    }
+                }
+
+                // ─── Cloud Storage (Google Drive `drive.file` & WebDAV / S3) ───────────
+                HorizontalDivider(color = MaterialTheme.colorScheme.outline, thickness = 0.5.dp)
+                Text(
+                    "Cloud Vault Storage (Zero-Knowledge)",
+                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold)
+                )
+                Text(
+                    "Encrypted .encv files ship with ECKEYF01 key footer directly to your own folder (0 local copy kept).",
+                    style = CryptoBadgeTextStyle,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+
+                // Google Drive Card
+                VaultCard(modifier = Modifier.fillMaxWidth()) {
+                    Column(
+                        modifier = Modifier.padding(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text("Google Drive (drive.file)", style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold))
+                            StatusPill(
+                                label = if (cloudCfg.driveConnected) "Connected" else "Off",
+                                accentColor = if (cloudCfg.driveConnected) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                showDot = cloudCfg.driveConnected
+                            )
+                        }
+                        Text(
+                            "Accesses only the app-created folder below — never reads your other Drive files.",
+                            style = CryptoBadgeTextStyle,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        OutlinedTextField(
+                            value = driveFolderInput,
+                            onValueChange = { driveFolderInput = it },
+                            label = { Text("Drive Folder Name", style = MaterialTheme.typography.bodySmall) },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(8.dp)
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+                            Button(
+                                enabled = !driveBusy,
+                                modifier = Modifier.weight(1f),
+                                onClick = {
+                                    driveBusy = true
+                                    driveStatusMsg = null
+                                    val sanitized = CloudPathHelper.sanitizeFolderName(driveFolderInput)
+                                    scope.launch {
+                                        cloudRepository.cloudStore.update {
+                                            it.copy(
+                                                driveFolderName = sanitized,
+                                                driveFolderId = if (it.driveFolderName != sanitized) null else it.driveFolderId
+                                            )
+                                        }
+                                        val act = context.findActivity() ?: context
+                                        when (val out = cloudRepository.driveAuth.authorize(act)) {
+                                            is DriveAuthOutcome.Authorized -> {
+                                                cloudRepository.cloudStore.update { it.copy(driveConnected = true) }
+                                                driveStatusMsg = runCatching {
+                                                    cloudRepository.createDriveClient(out.accessToken).testConnection()
+                                                }.getOrElse { "Error: ${it.message}" }
+                                                driveBusy = false
+                                            }
+                                            is DriveAuthOutcome.ResolutionRequired -> {
+                                                driveConsentLauncher.launch(
+                                                    IntentSenderRequest.Builder(out.pendingIntent.intentSender).build()
+                                                )
+                                            }
+                                            is DriveAuthOutcome.Failed -> {
+                                                driveStatusMsg = out.message
+                                                driveBusy = false
+                                            }
+                                        }
+                                    }
+                                }
+                            ) {
+                                Text(
+                                    if (cloudCfg.driveConnected) "Test / Save" else "Connect Drive",
+                                    style = CryptoBadgeTextStyle
+                                )
+                            }
+                            if (cloudCfg.driveConnected) {
+                                OutlinedButton(
+                                    enabled = !driveBusy,
+                                    onClick = {
+                                        driveBusy = true
+                                        scope.launch {
+                                            cloudRepository.driveAuth.disconnect()
+                                            driveStatusMsg = "Google Drive disconnected and token cleared."
+                                            driveBusy = false
+                                        }
+                                    }
+                                ) {
+                                    Text("Disconnect", style = CryptoBadgeTextStyle)
+                                }
+                            }
+                        }
+                        driveStatusMsg?.let {
+                            Text(it, style = CryptoBadgeTextStyle, color = MaterialTheme.colorScheme.secondary)
+                        }
+                    }
+                }
+
+                // WebDAV / S3 Card
+                VaultCard(modifier = Modifier.fillMaxWidth()) {
+                    Column(
+                        modifier = Modifier.padding(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text("WebDAV / S3 Storage", style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold))
+                            StatusPill(
+                                label = if (cloudCfg.isRemoteConfigured) cloudCfg.remoteProtocol.label else "Off",
+                                accentColor = if (cloudCfg.isRemoteConfigured) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                showDot = cloudCfg.isRemoteConfigured
+                            )
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            RemoteProtocol.entries.forEach { proto ->
+                                FilterChip(
+                                    selected = remoteProtocol == proto,
+                                    onClick = { remoteProtocol = proto },
+                                    label = { Text(proto.label, style = CryptoBadgeTextStyle) },
+                                    modifier = Modifier.height(28.dp)
+                                )
+                            }
+                        }
+                        OutlinedTextField(
+                            value = remoteEndpoint,
+                            onValueChange = { remoteEndpoint = it },
+                            label = {
+                                Text(
+                                    if (remoteProtocol == RemoteProtocol.WEBDAV) "HTTPS WebDAV URL" else "HTTPS S3 Endpoint",
+                                    style = MaterialTheme.typography.bodySmall
+                                )
+                            },
+                            placeholder = {
+                                Text(
+                                    if (remoteProtocol == RemoteProtocol.WEBDAV) "https://cloud.example.com/dav" else "https://s3.us-east-1.amazonaws.com",
+                                    style = CryptoBadgeTextStyle
+                                )
+                            },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(8.dp)
+                        )
+                        OutlinedTextField(
+                            value = remoteFolder,
+                            onValueChange = { remoteFolder = it },
+                            label = { Text("Folder / Prefix Name", style = MaterialTheme.typography.bodySmall) },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(8.dp)
+                        )
+                        if (remoteProtocol == RemoteProtocol.WEBDAV) {
+                            OutlinedTextField(
+                                value = wdUser,
+                                onValueChange = { wdUser = it },
+                                label = { Text("Username (optional if Bearer set)", style = MaterialTheme.typography.bodySmall) },
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth(),
+                                shape = RoundedCornerShape(8.dp)
+                            )
+                            OutlinedTextField(
+                                value = wdPass,
+                                onValueChange = { wdPass = it },
+                                label = { Text("App Password", style = MaterialTheme.typography.bodySmall) },
+                                singleLine = true,
+                                visualTransformation = PasswordVisualTransformation(),
+                                modifier = Modifier.fillMaxWidth(),
+                                shape = RoundedCornerShape(8.dp)
+                            )
+                            OutlinedTextField(
+                                value = wdBearer,
+                                onValueChange = { wdBearer = it },
+                                label = { Text("Bearer Token (optional)", style = MaterialTheme.typography.bodySmall) },
+                                singleLine = true,
+                                visualTransformation = PasswordVisualTransformation(),
+                                modifier = Modifier.fillMaxWidth(),
+                                shape = RoundedCornerShape(8.dp)
+                            )
+                        } else {
+                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                OutlinedTextField(
+                                    value = s3Bucket,
+                                    onValueChange = { s3Bucket = it },
+                                    label = { Text("Bucket", style = MaterialTheme.typography.bodySmall) },
+                                    singleLine = true,
+                                    modifier = Modifier.weight(1f),
+                                    shape = RoundedCornerShape(8.dp)
+                                )
+                                OutlinedTextField(
+                                    value = s3Region,
+                                    onValueChange = { s3Region = it },
+                                    label = { Text("Region", style = MaterialTheme.typography.bodySmall) },
+                                    singleLine = true,
+                                    modifier = Modifier.weight(0.8f),
+                                    shape = RoundedCornerShape(8.dp)
+                                )
+                            }
+                            OutlinedTextField(
+                                value = s3AccessKey,
+                                onValueChange = { s3AccessKey = it },
+                                label = { Text("Access Key ID", style = MaterialTheme.typography.bodySmall) },
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth(),
+                                shape = RoundedCornerShape(8.dp)
+                            )
+                            OutlinedTextField(
+                                value = s3SecretKey,
+                                onValueChange = { s3SecretKey = it },
+                                label = { Text("Secret Access Key", style = MaterialTheme.typography.bodySmall) },
+                                singleLine = true,
+                                visualTransformation = PasswordVisualTransformation(),
+                                modifier = Modifier.fillMaxWidth(),
+                                shape = RoundedCornerShape(8.dp)
+                            )
+                        }
+                        Text(
+                            "Credentials are encrypted locally with Android Keystore AES-256-GCM.",
+                            style = CryptoBadgeTextStyle,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+                            Button(
+                                enabled = !remoteBusy,
+                                modifier = Modifier.weight(1f),
+                                onClick = {
+                                    remoteBusy = true
+                                    remoteStatusMsg = null
+                                    scope.launch {
+                                        val msg = runCatching {
+                                            val normalized = CloudPathHelper.normalizeHttpsEndpoint(remoteEndpoint)
+                                            cloudRepository.cloudStore.update {
+                                                it.copy(
+                                                    remoteProtocol = remoteProtocol,
+                                                    remoteEndpointUrl = normalized,
+                                                    remoteFolderName = CloudPathHelper.sanitizeFolderName(remoteFolder),
+                                                    webdavUsername = wdUser.trim(),
+                                                    webdavPassword = wdPass,
+                                                    webdavBearerToken = wdBearer.trim(),
+                                                    s3Bucket = s3Bucket.trim(),
+                                                    s3Region = s3Region.trim().ifBlank { "us-east-1" },
+                                                    s3AccessKey = s3AccessKey.trim(),
+                                                    s3SecretKey = s3SecretKey
+                                                )
+                                            }
+                                            cloudRepository.createWebDavS3Client().testConnection()
+                                        }.getOrElse { "Error: ${it.message}" }
+                                        remoteStatusMsg = msg
+                                        remoteBusy = false
+                                    }
+                                }
+                            ) {
+                                Text("Save & Test", style = CryptoBadgeTextStyle)
+                            }
+                            if (cloudCfg.isRemoteConfigured) {
+                                OutlinedButton(
+                                    enabled = !remoteBusy,
+                                    onClick = {
+                                        remoteBusy = true
+                                        scope.launch {
+                                            cloudRepository.cloudStore.clearRemote()
+                                            remoteEndpoint = ""
+                                            wdUser = ""
+                                            wdPass = ""
+                                            wdBearer = ""
+                                            s3Bucket = ""
+                                            s3AccessKey = ""
+                                            s3SecretKey = ""
+                                            remoteStatusMsg = "WebDAV / S3 credentials cleared."
+                                            remoteBusy = false
+                                        }
+                                    }
+                                ) {
+                                    Text("Clear", style = CryptoBadgeTextStyle)
+                                }
+                            }
+                        }
+                        remoteStatusMsg?.let {
+                            Text(it, style = CryptoBadgeTextStyle, color = MaterialTheme.colorScheme.secondary)
                         }
                     }
                 }

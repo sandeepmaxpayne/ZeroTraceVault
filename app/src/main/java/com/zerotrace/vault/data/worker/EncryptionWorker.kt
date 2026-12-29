@@ -12,16 +12,27 @@ import androidx.work.ForegroundInfo
 import androidx.work.WorkerParameters
 import androidx.work.workDataOf
 import com.zerotrace.vault.R
+import com.zerotrace.vault.VaultApplication
+import com.zerotrace.vault.core.crypto.VaultKeyManager
 import com.zerotrace.vault.core.security.RamZeroizer
 import com.zerotrace.vault.core.security.VaultSessionManager
 import com.zerotrace.vault.data.container.ContainerMode
 import com.zerotrace.vault.data.container.EncvChunkEncryptor
+import com.zerotrace.vault.data.container.EncvKeyFooter
 import com.zerotrace.vault.data.container.EncryptionOptions
+import com.zerotrace.vault.data.drive.CloudPathHelper
 import com.zerotrace.vault.data.drive.LocalVaultStorageProvider
+import com.zerotrace.vault.data.drive.StorageSourceType
+import java.io.FileOutputStream
 
 /**
- * WorkManager worker for reliable background chunk encryption jobs (Blueprint v4 Section 3 & 8C).
- * Zero long-lived partial WakeLocks held manually; strictly reports foreground dataSync progress.
+ * WorkManager worker for reliable background chunk encryption AND optional direct encrypted upload
+ * to Google Drive (`drive.file`) or WebDAV / S3-compatible HTTPS storage.
+ *
+ * When shipping to cloud storage:
+ * - Writes ONLY AES-256-GCM ciphertext (+ `ECKEYF01` key footer) to a private cache temp file.
+ * - Uploads straight to the user's cloud vault folder.
+ * - Immediately deletes the temp ciphertext file in `finally {}` so 0 permanent local copy remains.
  */
 class EncryptionWorker(
     appContext: Context,
@@ -36,11 +47,17 @@ class EncryptionWorker(
         val fastStart = inputData.getBoolean(KEY_FAST_START, true)
         val embedThumbs = inputData.getBoolean(KEY_EMBED_THUMBS, true)
         val ioBufferBytes = inputData.getInt(KEY_IO_BUFFER_BYTES, 2 * 1024 * 1024)
+        val targetName = inputData.getString(KEY_OUTPUT_TARGET) ?: StorageSourceType.LOCAL_VAULT.name
+        val outputSource = runCatching { StorageSourceType.valueOf(targetName) }
+            .getOrDefault(StorageSourceType.LOCAL_VAULT)
 
         val vmk = VaultSessionManager.borrowVmkCopy()
             ?: return Result.failure(workDataOf(KEY_ERROR to "Vault is locked"))
         val isDecoy = VaultSessionManager.isDecoyMode.value
         val storage = LocalVaultStorageProvider(applicationContext, isDecoy)
+        val cloudRepo = (applicationContext as? VaultApplication)?.cloudRepository
+        val keyManager = VaultKeyManager(applicationContext)
+        val isCloudTarget = outputSource != StorageSourceType.LOCAL_VAULT
         val mode = ContainerMode.fromWire(modeName)
         val options = EncryptionOptions(
             mode = mode,
@@ -52,27 +69,91 @@ class EncryptionWorker(
         )
 
         ensureChannel()
-        setForeground(createForegroundInfo(0, "Preparing encryption…"))
+        val initialLabel = if (isCloudTarget) {
+            "Preparing encrypted upload to ${outputSource.label}…"
+        } else {
+            "Preparing encryption…"
+        }
+        setForeground(createForegroundInfo(0, initialLabel))
 
         return try {
+            if (isCloudTarget && cloudRepo == null) {
+                error("Cloud repository unavailable")
+            }
+            val portableKeyJson = if (isCloudTarget && !isDecoy) keyManager.exportPortableKeyJson() else null
             val sources = urisRaw.map { EncvChunkEncryptor.querySourceFile(applicationContext, Uri.parse(it)) }
             if (mode == ContainerMode.BUNDLE_FOLDER) {
-                val outFile = storage.allocateNewContainerFile()
-                storage.openContainerOutputStream(outFile).use { out ->
-                    EncvChunkEncryptor.encryptFolderBundle(applicationContext, sources, out, vmk, options) { p ->
-                        val pct = if (p.totalBytes > 0) ((p.bytesProcessed * 100) / p.totalBytes).toInt() else 0
-                        setProgressAsync(workDataOf(KEY_PROGRESS to pct, KEY_ITEM_NAME to p.currentItemName))
+                if (isCloudTarget && cloudRepo != null) {
+                    val tempFile = cloudRepo.allocateTempCiphertextFile()
+                    try {
+                        FileOutputStream(tempFile).use { out ->
+                            EncvChunkEncryptor.encryptFolderBundle(applicationContext, sources, out, vmk, options) { p ->
+                                val pct = if (p.totalBytes > 0) ((p.bytesProcessed * 70) / p.totalBytes).toInt() else 0
+                                setProgressAsync(workDataOf(KEY_PROGRESS to pct, KEY_ITEM_NAME to p.currentItemName))
+                            }
+                            if (portableKeyJson != null) {
+                                EncvKeyFooter.writeFooter(out, portableKeyJson)
+                                out.flush()
+                            }
+                        }
+                        setForeground(createForegroundInfo(72, "Uploading bundle to ${outputSource.label}…"))
+                        cloudRepo.uploadEncryptedFile(
+                            outputSource, tempFile, CloudPathHelper.generateOpaqueEncvName()
+                        ) { up, total ->
+                            val pct = 70 + if (total > 0) ((up * 30) / total).toInt() else 30
+                            setProgressAsync(workDataOf(KEY_PROGRESS to pct, KEY_ITEM_NAME to folderName))
+                        }
+                    } finally {
+                        tempFile.delete()
+                    }
+                } else {
+                    val outFile = storage.allocateNewContainerFile()
+                    storage.openContainerOutputStream(outFile).use { out ->
+                        EncvChunkEncryptor.encryptFolderBundle(applicationContext, sources, out, vmk, options) { p ->
+                            val pct = if (p.totalBytes > 0) ((p.bytesProcessed * 100) / p.totalBytes).toInt() else 0
+                            setProgressAsync(workDataOf(KEY_PROGRESS to pct, KEY_ITEM_NAME to p.currentItemName))
+                        }
                     }
                 }
             } else {
                 sources.forEachIndexed { idx, src ->
-                    val outFile = storage.allocateNewContainerFile()
-                    storage.openContainerOutputStream(outFile).use { out ->
-                        EncvChunkEncryptor.encryptSingleFile(
-                            applicationContext, src, out, vmk, options, idx, sources.size
-                        ) { p ->
-                            val overall = (((idx * 100.0) + if (p.totalBytes > 0) (p.bytesProcessed * 100.0 / p.totalBytes) else 100.0) / sources.size).toInt()
-                            setProgressAsync(workDataOf(KEY_PROGRESS to overall, KEY_ITEM_NAME to p.currentItemName))
+                    if (isCloudTarget && cloudRepo != null) {
+                        val tempFile = cloudRepo.allocateTempCiphertextFile()
+                        try {
+                            FileOutputStream(tempFile).use { out ->
+                                EncvChunkEncryptor.encryptSingleFile(
+                                    applicationContext, src, out, vmk, options, idx, sources.size
+                                ) { p ->
+                                    val sub = if (p.totalBytes > 0) (p.bytesProcessed * 70.0 / p.totalBytes) else 70.0
+                                    val overall = (((idx * 100.0) + sub) / sources.size).toInt()
+                                    setProgressAsync(workDataOf(KEY_PROGRESS to overall, KEY_ITEM_NAME to p.currentItemName))
+                                }
+                                if (portableKeyJson != null) {
+                                    EncvKeyFooter.writeFooter(out, portableKeyJson)
+                                    out.flush()
+                                }
+                            }
+                            val basePct = ((idx * 100.0) / sources.size).toInt()
+                            setForeground(createForegroundInfo(basePct.coerceIn(1, 99), "Uploading ${idx + 1}/${sources.size} to ${outputSource.label}…"))
+                            cloudRepo.uploadEncryptedFile(
+                                outputSource, tempFile, CloudPathHelper.generateOpaqueEncvName()
+                            ) { up, total ->
+                                val sub = 70.0 + if (total > 0) (up * 30.0 / total) else 30.0
+                                val overall = (((idx * 100.0) + sub) / sources.size).toInt()
+                                setProgressAsync(workDataOf(KEY_PROGRESS to overall, KEY_ITEM_NAME to src.displayName))
+                            }
+                        } finally {
+                            tempFile.delete()
+                        }
+                    } else {
+                        val outFile = storage.allocateNewContainerFile()
+                        storage.openContainerOutputStream(outFile).use { out ->
+                            EncvChunkEncryptor.encryptSingleFile(
+                                applicationContext, src, out, vmk, options, idx, sources.size
+                            ) { p ->
+                                val overall = (((idx * 100.0) + if (p.totalBytes > 0) (p.bytesProcessed * 100.0 / p.totalBytes) else 100.0) / sources.size).toInt()
+                                setProgressAsync(workDataOf(KEY_PROGRESS to overall, KEY_ITEM_NAME to p.currentItemName))
+                            }
                         }
                     }
                 }
@@ -125,6 +206,7 @@ class EncryptionWorker(
         const val KEY_FAST_START = "fast_start"
         const val KEY_EMBED_THUMBS = "embed_thumbs"
         const val KEY_IO_BUFFER_BYTES = "io_buffer_bytes"
+        const val KEY_OUTPUT_TARGET = "output_target"
         const val KEY_PROGRESS = "progress"
         const val KEY_ITEM_NAME = "item_name"
         const val KEY_ERROR = "error"

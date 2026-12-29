@@ -6,6 +6,7 @@ import android.widget.FrameLayout
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -16,6 +17,7 @@ import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
@@ -32,15 +34,18 @@ import com.zerotrace.vault.core.security.FlagSecureEffect
 import com.zerotrace.vault.core.security.PanicSensorMonitor
 import com.zerotrace.vault.core.security.RamZeroizer
 import com.zerotrace.vault.core.security.VaultSessionManager
+import com.zerotrace.vault.data.drive.CloudVaultRepository
 import com.zerotrace.vault.data.drive.LocalVaultStorageProvider
+import com.zerotrace.vault.data.drive.StorageProvider
+import com.zerotrace.vault.data.drive.StorageSourceType
 import com.zerotrace.vault.data.drive.VaultItemDescriptor
 import com.zerotrace.vault.data.player.EncryptedChunkDataSource
 import com.zerotrace.vault.data.player.MemoryRingBuffer
 import kotlinx.coroutines.delay
 
 /**
- * Screen 3 from Blueprint v4 (Section 8D):
- * Zero-trace Media3 / ExoPlayer streaming directly from 256 KB AES-256-GCM chunks in RAM.
+ * Zero-trace Media3 / ExoPlayer streaming directly from 256 KB AES-256-GCM chunks in RAM
+ * across Local Vault, Google Drive (`drive.file`), and WebDAV / S3-compatible HTTPS storage.
  * - Zero disk cache
  * - FLAG_SECURE screenshot/recording block
  * - Face-down / shake PanicSensorMonitor
@@ -50,6 +55,7 @@ import kotlinx.coroutines.delay
 @Composable
 fun ZeroTracePlayerScreen(
     item: VaultItemDescriptor,
+    cloudRepository: CloudVaultRepository,
     panicSensorsEnabled: Boolean,
     isPro: Boolean = false,
     onRequestProUpgrade: (reason: String?) -> Unit = {},
@@ -68,9 +74,37 @@ fun ZeroTracePlayerScreen(
     }
 
     val ringBuffer = remember { MemoryRingBuffer(maxBytes = 6L * 1024L * 1024L) }
-    val storage = remember(isDecoy) { LocalVaultStorageProvider(context, isDecoy) }
+    val localStorage = remember(isDecoy) { LocalVaultStorageProvider(context, isDecoy) }
 
-    val fileKey = remember(item.id) {
+    var resolvedProvider by remember(item.id, item.source) {
+        mutableStateOf<StorageProvider?>(if (item.source == StorageSourceType.LOCAL_VAULT) localStorage else null)
+    }
+
+    LaunchedEffect(item.id, item.source) {
+        if (item.source != StorageSourceType.LOCAL_VAULT) {
+            val remote = cloudRepository.getConfiguredProvider(item.source)
+            if (remote == null) {
+                onClose()
+            } else {
+                resolvedProvider = remote
+            }
+        }
+    }
+
+    val activeProvider = resolvedProvider
+    if (activeProvider == null) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Color.Black),
+            contentAlignment = Alignment.Center
+        ) {
+            CircularProgressIndicator(color = Color.White)
+        }
+        return
+    }
+
+    val fileKey = remember(item.id, item.source) {
         val vmk = VaultSessionManager.borrowVmkCopy()
         try {
             vmk?.let { ChunkCipher.deriveFileKey(it, header.salt32) } ?: ByteArray(32)
@@ -79,7 +113,8 @@ fun ZeroTracePlayerScreen(
         }
     }
 
-    val exoPlayer = remember(item.id) {
+    val exoPlayer = remember(item.id, item.source, activeProvider) {
+        val isNet = item.source != StorageSourceType.LOCAL_VAULT
         val factory = DataSource.Factory {
             EncryptedChunkDataSource(
                 fileKey32 = fileKey,
@@ -87,11 +122,11 @@ fun ZeroTracePlayerScreen(
                 plainSize = header.plainSize,
                 plainChunkSize = header.plainChunkSize,
                 ringBuffer = ringBuffer,
-                isNetwork = false
-            ) { s, e -> storage.readByteRange(item.id, s, e) }
+                isNetwork = isNet
+            ) { s, e -> activeProvider.readByteRange(item.id, s, e) }
         }
         val mediaItem = MediaItem.Builder()
-            .setUri(Uri.parse("encv://local/${item.id}"))
+            .setUri(Uri.parse("encv://${item.source.name.lowercase()}/${Uri.encode(item.id)}"))
             .setMimeType(header.metadata.mimeType)
             .build()
         val mediaSource = ProgressiveMediaSource.Factory(factory).createMediaSource(mediaItem)
@@ -206,7 +241,7 @@ fun ZeroTracePlayerScreen(
                     loopStartMs == null -> loopStartMs = exoPlayer.currentPosition
                     loopEndMs == null -> {
                         val end = exoPlayer.currentPosition
-                        if (end > loopStartMs!! + 500L) loopEndMs = end else loopStartMs = null
+                        if (end > (loopStartMs ?: 0L) + 500L) loopEndMs = end else loopStartMs = null
                     }
                     else -> {
                         loopStartMs = null

@@ -55,6 +55,7 @@ import com.zerotrace.vault.billing.BillingManager
 import com.zerotrace.vault.core.crypto.AesGcmGpuEngine
 import com.zerotrace.vault.core.crypto.VaultKeyManager
 import com.zerotrace.vault.core.security.VaultSessionManager
+import com.zerotrace.vault.data.drive.CloudVaultRepository
 import com.zerotrace.vault.data.drive.VaultItemDescriptor
 import com.zerotrace.vault.data.prefs.VaultPreferences
 import com.zerotrace.vault.data.prefs.VaultSettings
@@ -83,6 +84,7 @@ class MainActivity : ComponentActivity() {
     private lateinit var preferences: VaultPreferences
     private lateinit var keyManager: VaultKeyManager
     private lateinit var billingManager: BillingManager
+    private lateinit var cloudRepository: CloudVaultRepository
     private var autoLockSeconds: Int = 60
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -90,9 +92,11 @@ class MainActivity : ComponentActivity() {
         window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
         enableEdgeToEdge()
 
+        val vaultApp = application as VaultApplication
         preferences = VaultPreferences(applicationContext)
         keyManager = VaultKeyManager(applicationContext)
-        billingManager = (application as VaultApplication).billingManager
+        billingManager = vaultApp.billingManager
+        cloudRepository = vaultApp.cloudRepository
 
         val initialSettings = runBlocking { preferences.settingsFlow.first() }
         autoLockSeconds = initialSettings.autoLockTimeoutSeconds
@@ -113,7 +117,8 @@ class MainActivity : ComponentActivity() {
                     settings = settings,
                     prefs = preferences,
                     keyManager = keyManager,
-                    billingManager = billingManager
+                    billingManager = billingManager,
+                    cloudRepository = cloudRepository
                 )
             }
         }
@@ -139,7 +144,8 @@ private fun ZeroTraceVaultRoot(
     settings: VaultSettings,
     prefs: VaultPreferences,
     keyManager: VaultKeyManager,
-    billingManager: BillingManager
+    billingManager: BillingManager,
+    cloudRepository: CloudVaultRepository
 ) {
     val scope = rememberCoroutineScope()
     val isUnlocked by VaultSessionManager.isUnlocked.collectAsState()
@@ -197,6 +203,7 @@ private fun ZeroTraceVaultRoot(
         BackHandler { playingItem = null }
         ZeroTracePlayerScreen(
             item = media,
+            cloudRepository = cloudRepository,
             panicSensorsEnabled = settings.panicSensorsEnabled,
             isPro = isPro,
             onRequestProUpgrade = openPaywall,
@@ -334,19 +341,23 @@ private fun ZeroTraceVaultRoot(
                 CompactEncryptScreen(
                     settings = settings,
                     keyManager = keyManager,
+                    cloudRepository = cloudRepository,
                     isPro = isPro,
                     onSpeedModeChange = { mode ->
                         scope.launch { prefs.setEncryptionSpeedMode(mode) }
                     },
                     onRequestProUpgrade = openPaywall,
+                    onOpenCloudSettings = { showSettings = true },
                     onEncryptionCompleted = { galleryRefresh++ }
                 )
             } else {
                 EncryptedCloudGalleryScreen(
                     refreshToken = galleryRefresh,
                     keyManager = keyManager,
+                    cloudRepository = cloudRepository,
                     isPro = isPro,
                     onRequestProUpgrade = openPaywall,
+                    onOpenCloudSettings = { showSettings = true },
                     onPlayMedia = { item -> playingItem = item }
                 )
             }
@@ -358,6 +369,7 @@ private fun ZeroTraceVaultRoot(
             settings = settings,
             prefs = prefs,
             keyManager = keyManager,
+            cloudRepository = cloudRepository,
             isPro = isPro,
             activePlanLabel = subState.activePlanLabel,
             onRequestProUpgrade = openPaywall,
