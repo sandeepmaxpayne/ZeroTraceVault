@@ -7,6 +7,7 @@ import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.zerotrace.vault.core.crypto.ComputePreference
+import com.zerotrace.vault.core.crypto.EncryptionSpeedMode
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 
@@ -16,6 +17,7 @@ data class VaultSettings(
     // User explicitly requested a compact Light design as default; Dark OLED toggle preserved per Blueprint v4!
     val darkMode: Boolean = false,
     val computePreference: ComputePreference = ComputePreference.AUTO_GPU_PRIMARY,
+    val encryptionSpeedMode: EncryptionSpeedMode = EncryptionSpeedMode.HARDWARE_FAST,
     val autoLockTimeoutSeconds: Int = 60,
     val panicSensorsEnabled: Boolean = true,
     val calculatorDisguiseEnabled: Boolean = false,
@@ -29,6 +31,7 @@ class VaultPreferences(private val context: Context) {
     private object Keys {
         val DARK_MODE = booleanPreferencesKey("dark_mode")
         val COMPUTE_PREF = stringPreferencesKey("compute_pref")
+        val SPEED_MODE = stringPreferencesKey("speed_mode")
         val AUTO_LOCK_SEC = intPreferencesKey("auto_lock_sec")
         val PANIC_SENSORS = booleanPreferencesKey("panic_sensors")
         val CALC_DISGUISE = booleanPreferencesKey("calc_disguise")
@@ -42,9 +45,13 @@ class VaultPreferences(private val context: Context) {
         val compute = runCatching {
             ComputePreference.valueOf(p[Keys.COMPUTE_PREF] ?: ComputePreference.AUTO_GPU_PRIMARY.name)
         }.getOrDefault(ComputePreference.AUTO_GPU_PRIMARY)
+        val speedMode = runCatching {
+            EncryptionSpeedMode.valueOf(p[Keys.SPEED_MODE] ?: EncryptionSpeedMode.HARDWARE_FAST.name)
+        }.getOrDefault(EncryptionSpeedMode.HARDWARE_FAST)
         VaultSettings(
             darkMode = p[Keys.DARK_MODE] ?: false,
             computePreference = compute,
+            encryptionSpeedMode = speedMode,
             autoLockTimeoutSeconds = p[Keys.AUTO_LOCK_SEC] ?: 60,
             panicSensorsEnabled = p[Keys.PANIC_SENSORS] ?: true,
             calculatorDisguiseEnabled = p[Keys.CALC_DISGUISE] ?: false,
@@ -61,6 +68,10 @@ class VaultPreferences(private val context: Context) {
 
     suspend fun setComputePreference(pref: ComputePreference) {
         context.vaultDataStore.edit { it[Keys.COMPUTE_PREF] = pref.name }
+    }
+
+    suspend fun setEncryptionSpeedMode(mode: EncryptionSpeedMode) {
+        context.vaultDataStore.edit { it[Keys.SPEED_MODE] = mode.name }
     }
 
     suspend fun setAutoLockSeconds(seconds: Int) {

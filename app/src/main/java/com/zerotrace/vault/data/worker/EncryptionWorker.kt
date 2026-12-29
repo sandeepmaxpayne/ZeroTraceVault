@@ -34,6 +34,8 @@ class EncryptionWorker(
         val folderName = inputData.getString(KEY_FOLDER_NAME) ?: "Vault_Folder"
         val stripExif = inputData.getBoolean(KEY_STRIP_EXIF, true)
         val fastStart = inputData.getBoolean(KEY_FAST_START, true)
+        val embedThumbs = inputData.getBoolean(KEY_EMBED_THUMBS, true)
+        val ioBufferBytes = inputData.getInt(KEY_IO_BUFFER_BYTES, 2 * 1024 * 1024)
 
         val vmk = VaultSessionManager.borrowVmkCopy()
             ?: return Result.failure(workDataOf(KEY_ERROR to "Vault is locked"))
@@ -44,7 +46,9 @@ class EncryptionWorker(
             mode = mode,
             folderName = folderName,
             stripExif = stripExif,
-            fastStartMp4 = fastStart
+            fastStartMp4 = fastStart,
+            embedThumbnails = embedThumbs,
+            ioBufferSizeBytes = ioBufferBytes
         )
 
         ensureChannel()
@@ -119,6 +123,8 @@ class EncryptionWorker(
         const val KEY_FOLDER_NAME = "folder_name"
         const val KEY_STRIP_EXIF = "strip_exif"
         const val KEY_FAST_START = "fast_start"
+        const val KEY_EMBED_THUMBS = "embed_thumbs"
+        const val KEY_IO_BUFFER_BYTES = "io_buffer_bytes"
         const val KEY_PROGRESS = "progress"
         const val KEY_ITEM_NAME = "item_name"
         const val KEY_ERROR = "error"

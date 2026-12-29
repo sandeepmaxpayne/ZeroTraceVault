@@ -6,6 +6,7 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
@@ -50,6 +51,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.zerotrace.vault.billing.BillingManager
 import com.zerotrace.vault.core.crypto.AesGcmGpuEngine
 import com.zerotrace.vault.core.crypto.VaultKeyManager
 import com.zerotrace.vault.core.security.VaultSessionManager
@@ -60,6 +62,7 @@ import com.zerotrace.vault.ui.components.StatusPill
 import com.zerotrace.vault.ui.components.formatBytes
 import com.zerotrace.vault.ui.encrypt.CompactEncryptScreen
 import com.zerotrace.vault.ui.gallery.EncryptedCloudGalleryScreen
+import com.zerotrace.vault.ui.paywall.ProPaywallScreen
 import com.zerotrace.vault.ui.player.ZeroTracePlayerScreen
 import com.zerotrace.vault.ui.settings.VaultSettingsDialog
 import com.zerotrace.vault.ui.theme.CryptoBadgeTextStyle
@@ -79,6 +82,7 @@ import kotlinx.coroutines.withContext
 class MainActivity : ComponentActivity() {
     private lateinit var preferences: VaultPreferences
     private lateinit var keyManager: VaultKeyManager
+    private lateinit var billingManager: BillingManager
     private var autoLockSeconds: Int = 60
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -88,6 +92,7 @@ class MainActivity : ComponentActivity() {
 
         preferences = VaultPreferences(applicationContext)
         keyManager = VaultKeyManager(applicationContext)
+        billingManager = (application as VaultApplication).billingManager
 
         val initialSettings = runBlocking { preferences.settingsFlow.first() }
         autoLockSeconds = initialSettings.autoLockTimeoutSeconds
@@ -107,7 +112,8 @@ class MainActivity : ComponentActivity() {
                 ZeroTraceVaultRoot(
                     settings = settings,
                     prefs = preferences,
-                    keyManager = keyManager
+                    keyManager = keyManager,
+                    billingManager = billingManager
                 )
             }
         }
@@ -121,6 +127,9 @@ class MainActivity : ComponentActivity() {
     override fun onStart() {
         super.onStart()
         VaultSessionManager.onAppForegrounded(autoLockSeconds)
+        if (::billingManager.isInitialized) {
+            billingManager.startConnectionAndRefresh()
+        }
     }
 }
 
@@ -129,13 +138,16 @@ class MainActivity : ComponentActivity() {
 private fun ZeroTraceVaultRoot(
     settings: VaultSettings,
     prefs: VaultPreferences,
-    keyManager: VaultKeyManager
+    keyManager: VaultKeyManager,
+    billingManager: BillingManager
 ) {
     val scope = rememberCoroutineScope()
     val isUnlocked by VaultSessionManager.isUnlocked.collectAsState()
     val isDecoy by VaultSessionManager.isDecoyMode.collectAsState()
     val privacyBlur by VaultSessionManager.privacyBlurEnabled.collectAsState()
     val ramBytes by VaultSessionManager.ramBufferBytes.collectAsState()
+    val subState by billingManager.state.collectAsState()
+    val isPro = subState.isPro
 
     var calcRevealed by remember(settings.calculatorDisguiseEnabled) {
         mutableStateOf(!settings.calculatorDisguiseEnabled)
@@ -144,6 +156,23 @@ private fun ZeroTraceVaultRoot(
     var galleryRefresh by remember { mutableIntStateOf(0) }
     var playingItem by remember { mutableStateOf<VaultItemDescriptor?>(null) }
     var showSettings by remember { mutableStateOf(false) }
+    var showPaywall by remember { mutableStateOf(false) }
+    var paywallReason by remember { mutableStateOf<String?>(null) }
+
+    val openPaywall: (String?) -> Unit = { reason ->
+        paywallReason = reason
+        showPaywall = true
+    }
+
+    if (showPaywall) {
+        BackHandler { showPaywall = false }
+        ProPaywallScreen(
+            billingManager = billingManager,
+            triggerReason = paywallReason,
+            onDismiss = { showPaywall = false }
+        )
+        return
+    }
 
     if (!isUnlocked) {
         if (!calcRevealed && settings.calculatorDisguiseEnabled) {
@@ -155,6 +184,8 @@ private fun ZeroTraceVaultRoot(
             VaultUnlockScreen(
                 keyManager = keyManager,
                 darkMode = settings.darkMode,
+                isPro = isPro,
+                onRequestProUpgrade = openPaywall,
                 onToggleTheme = { scope.launch { prefs.setDarkMode(!settings.darkMode) } },
                 onUnlocked = { activeTab = 0 }
             )
@@ -167,6 +198,8 @@ private fun ZeroTraceVaultRoot(
         ZeroTracePlayerScreen(
             item = media,
             panicSensorsEnabled = settings.panicSensorsEnabled,
+            isPro = isPro,
+            onRequestProUpgrade = openPaywall,
             onClose = { playingItem = null },
             onPanicLock = {
                 playingItem = null
@@ -203,9 +236,17 @@ private fun ZeroTraceVaultRoot(
                     }
                 },
                 actions = {
+                    StatusPill(
+                        label = if (isPro) "PRO" else "Upgrade",
+                        accentColor = if (isPro) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.primary,
+                        showDot = isPro,
+                        modifier = Modifier
+                            .padding(end = 2.dp)
+                            .clickable { openPaywall(null) }
+                    )
                     IconButton(
                         onClick = { VaultSessionManager.togglePrivacyBlur() },
-                        modifier = Modifier.size(36.dp)
+                        modifier = Modifier.size(34.dp)
                     ) {
                         Icon(
                             imageVector = if (privacyBlur) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
@@ -216,7 +257,7 @@ private fun ZeroTraceVaultRoot(
                     }
                     IconButton(
                         onClick = { scope.launch { prefs.setDarkMode(!settings.darkMode) } },
-                        modifier = Modifier.size(36.dp)
+                        modifier = Modifier.size(34.dp)
                     ) {
                         Icon(
                             imageVector = if (settings.darkMode) Icons.Rounded.LightMode else Icons.Rounded.DarkMode,
@@ -227,7 +268,7 @@ private fun ZeroTraceVaultRoot(
                     }
                     IconButton(
                         onClick = { showSettings = true },
-                        modifier = Modifier.size(36.dp)
+                        modifier = Modifier.size(34.dp)
                     ) {
                         Icon(
                             Icons.Rounded.Settings,
@@ -241,7 +282,7 @@ private fun ZeroTraceVaultRoot(
                             VaultSessionManager.panicLock()
                             if (settings.calculatorDisguiseEnabled) calcRevealed = false
                         },
-                        modifier = Modifier.size(36.dp)
+                        modifier = Modifier.size(34.dp)
                     ) {
                         Icon(
                             Icons.Rounded.Lock,
@@ -293,12 +334,19 @@ private fun ZeroTraceVaultRoot(
                 CompactEncryptScreen(
                     settings = settings,
                     keyManager = keyManager,
+                    isPro = isPro,
+                    onSpeedModeChange = { mode ->
+                        scope.launch { prefs.setEncryptionSpeedMode(mode) }
+                    },
+                    onRequestProUpgrade = openPaywall,
                     onEncryptionCompleted = { galleryRefresh++ }
                 )
             } else {
                 EncryptedCloudGalleryScreen(
                     refreshToken = galleryRefresh,
                     keyManager = keyManager,
+                    isPro = isPro,
+                    onRequestProUpgrade = openPaywall,
                     onPlayMedia = { item -> playingItem = item }
                 )
             }
@@ -310,6 +358,9 @@ private fun ZeroTraceVaultRoot(
             settings = settings,
             prefs = prefs,
             keyManager = keyManager,
+            isPro = isPro,
+            activePlanLabel = subState.activePlanLabel,
+            onRequestProUpgrade = openPaywall,
             onDismiss = { showSettings = false }
         )
     }

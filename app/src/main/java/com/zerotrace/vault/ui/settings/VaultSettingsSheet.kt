@@ -38,12 +38,15 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import com.zerotrace.vault.core.crypto.AesGcmGpuEngine
 import com.zerotrace.vault.core.crypto.ComputePreference
+import com.zerotrace.vault.core.crypto.EncryptionSpeedMode
 import com.zerotrace.vault.core.crypto.VaultKeyManager
 import com.zerotrace.vault.core.security.RamZeroizer
 import com.zerotrace.vault.data.prefs.VaultPreferences
 import com.zerotrace.vault.data.prefs.VaultSettings
 import com.zerotrace.vault.ui.components.ComputeEnginePill
 import com.zerotrace.vault.ui.components.LauncherAliasHelper
+import com.zerotrace.vault.ui.components.SpeedModeSelectorCard
+import com.zerotrace.vault.ui.components.StatusPill
 import com.zerotrace.vault.ui.components.VaultCard
 import com.zerotrace.vault.ui.theme.CryptoBadgeTextStyle
 import kotlinx.coroutines.Dispatchers
@@ -52,15 +55,20 @@ import kotlinx.coroutines.withContext
 
 /**
  * Compact Vault Settings modal allowing switching between:
+ * - Subscription status & Upgrade / Manage entry point
+ * - Honest Encryption Performance Modes (Battery Saver / Hardware Fast Free; Turbo Batch Pro)
  * - Light Daylight (default) & Dark OLED themes
  * - GPU Primary (Vulkan -> GLES 3.1 -> CPU) vs CPU Only compute preferences
- * - Auto-lock timeout, Face-down/Shake panic lock, Decoy PIN, Calculator Disguise alias
+ * - Auto-lock timeout (Pro), Face-down/Shake panic lock, Decoy PIN (Pro), Calculator Disguise alias (Pro)
  */
 @Composable
 fun VaultSettingsDialog(
     settings: VaultSettings,
     prefs: VaultPreferences,
     keyManager: VaultKeyManager,
+    isPro: Boolean,
+    activePlanLabel: String,
+    onRequestProUpgrade: (reason: String?) -> Unit,
     onDismiss: () -> Unit
 ) {
     val context = LocalContext.current
@@ -74,7 +82,7 @@ fun VaultSettingsDialog(
         onDismissRequest = onDismiss,
         containerColor = MaterialTheme.colorScheme.surface,
         title = {
-            Text("Vault & Compute Settings", style = MaterialTheme.typography.titleLarge)
+            Text("Vault & Plan Settings", style = MaterialTheme.typography.titleLarge)
         },
         text = {
             Column(
@@ -83,6 +91,80 @@ fun VaultSettingsDialog(
                     .verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
+                // Subscription Status Card
+                VaultCard(
+                    modifier = Modifier.fillMaxWidth(),
+                    containerColor = if (isPro) {
+                        MaterialTheme.colorScheme.secondary.copy(alpha = 0.08f)
+                    } else {
+                        MaterialTheme.colorScheme.primary.copy(alpha = 0.08f)
+                    },
+                    borderColor = if (isPro) {
+                        MaterialTheme.colorScheme.secondary.copy(alpha = 0.4f)
+                    } else {
+                        MaterialTheme.colorScheme.primary.copy(alpha = 0.4f)
+                    }
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 10.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Text(
+                                    text = if (isPro) "Zero-Trace Pro" else "Free Plan",
+                                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold)
+                                )
+                                StatusPill(
+                                    label = activePlanLabel,
+                                    accentColor = if (isPro) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.primary,
+                                    showDot = isPro
+                                )
+                            }
+                            Text(
+                                text = if (isPro) {
+                                    "Streaming, Turbo Batch & stealth unlocked"
+                                } else {
+                                    "Unlock streaming, Turbo Batch, 4K+ files & stealth"
+                                },
+                                style = CryptoBadgeTextStyle,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Spacer(Modifier.width(6.dp))
+                        Button(
+                            onClick = {
+                                onDismiss()
+                                onRequestProUpgrade(null)
+                            },
+                            shape = RoundedCornerShape(8.dp)
+                        ) {
+                            Text(if (isPro) "Manage" else "Upgrade", style = CryptoBadgeTextStyle)
+                        }
+                    }
+                }
+
+                // Honest Encryption Performance Modes (Battery Saver / Hardware Fast / Turbo Batch)
+                SpeedModeSelectorCard(
+                    selectedMode = settings.encryptionSpeedMode,
+                    isPro = isPro,
+                    onModeSelected = { mode: EncryptionSpeedMode ->
+                        scope.launch { prefs.setEncryptionSpeedMode(mode) }
+                    },
+                    onRequestProUpgrade = { reason ->
+                        onDismiss()
+                        onRequestProUpgrade(reason)
+                    }
+                )
+
+                HorizontalDivider(color = MaterialTheme.colorScheme.outline, thickness = 0.5.dp)
+
                 // Appearance
                 SettingToggleRow(
                     title = "Dark OLED Mode",
@@ -101,7 +183,7 @@ fun VaultSettingsDialog(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text("Encryption Engine", style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold))
+                    Text("Hardware Crypto Engine", style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold))
                     ComputeEnginePill(backend = telemetry.activeBackend, speedMBps = telemetry.lastThroughputMBps)
                 }
                 Text(
@@ -127,13 +209,29 @@ fun VaultSettingsDialog(
 
                 HorizontalDivider(color = MaterialTheme.colorScheme.outline, thickness = 0.5.dp)
 
-                // Auto-lock Timeout
-                Text("Auto-Lock Timeout", style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold))
+                // Auto-lock Timeout (customizing away from default 1m is Pro)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("Auto-Lock Timeout", style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold))
+                    if (!isPro) {
+                        StatusPill("PRO", MaterialTheme.colorScheme.primary, showDot = false)
+                    }
+                }
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     listOf(0 to "Now", 30 to "30s", 60 to "1m", 300 to "5m").forEach { (sec, label) ->
                         FilterChip(
                             selected = settings.autoLockTimeoutSeconds == sec,
-                            onClick = { scope.launch { prefs.setAutoLockSeconds(sec) } },
+                            onClick = {
+                                if (!isPro && sec != 60) {
+                                    onDismiss()
+                                    onRequestProUpgrade("Customize Auto-Lock Timeout with Pro")
+                                } else {
+                                    scope.launch { prefs.setAutoLockSeconds(sec) }
+                                }
+                            },
                             label = { Text(label, style = CryptoBadgeTextStyle) },
                             modifier = Modifier.height(28.dp)
                         )
@@ -150,23 +248,37 @@ fun VaultSettingsDialog(
                     }
                 )
 
-                // Disguised Calculator Launcher Alias
+                // Disguised Calculator Launcher Alias (Pro to enable; always allow disabling!)
                 SettingToggleRow(
                     title = "Calculator Disguise Mode",
-                    subtitle = "Secret formula: ${settings.calculatorSecretFormula}",
+                    subtitle = if (isPro) "Secret formula: ${settings.calculatorSecretFormula}" else "PRO • Disguise launcher icon as a calculator",
                     checked = settings.calculatorDisguiseEnabled,
                     onCheckedChange = { enabled ->
-                        scope.launch {
-                            prefs.setCalculatorDisguise(enabled)
-                            LauncherAliasHelper.setCalculatorDisguise(context, enabled)
+                        if (enabled && !isPro) {
+                            onDismiss()
+                            onRequestProUpgrade("Unlock Calculator Disguise Mode with Pro")
+                        } else {
+                            scope.launch {
+                                prefs.setCalculatorDisguise(enabled)
+                                LauncherAliasHelper.setCalculatorDisguise(context, enabled)
+                            }
                         }
                     }
                 )
 
                 HorizontalDivider(color = MaterialTheme.colorScheme.outline, thickness = 0.5.dp)
 
-                // Decoy / Duress Vault PIN
-                Text("Decoy / Duress PIN", style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold))
+                // Decoy / Duress Vault PIN (Pro)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("Decoy / Duress PIN", style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold))
+                    if (!isPro) {
+                        StatusPill("PRO", MaterialTheme.colorScheme.primary, showDot = false)
+                    }
+                }
                 Text(
                     text = if (keyManager.hasDecoyConfigured()) "Decoy profile configured (opens harmless empty vault)." else "Optional plausible-deniability PIN opening a separate vault.",
                     style = MaterialTheme.typography.bodySmall,
@@ -176,26 +288,32 @@ fun VaultSettingsDialog(
                     OutlinedTextField(
                         value = decoyPin,
                         onValueChange = { decoyPin = it },
-                        label = { Text("Decoy PIN (4+)") },
+                        enabled = isPro,
+                        label = { Text(if (isPro) "Decoy PIN (4+)" else "Upgrade to Pro") },
                         singleLine = true,
                         visualTransformation = PasswordVisualTransformation(),
                         modifier = Modifier.weight(1f),
                         shape = RoundedCornerShape(8.dp)
                     )
                     Button(
-                        enabled = decoyPin.length >= 4,
+                        enabled = if (isPro) decoyPin.length >= 4 else true,
                         onClick = {
-                            val chars = decoyPin.toCharArray()
-                            decoyPin = ""
-                            scope.launch {
-                                val ok = withContext(Dispatchers.Default) {
-                                    try { keyManager.configureDecoyPin(chars) } finally { RamZeroizer.zero(chars) }
+                            if (!isPro) {
+                                onDismiss()
+                                onRequestProUpgrade("Unlock Decoy Vault (Duress PIN) with Pro")
+                            } else {
+                                val chars = decoyPin.toCharArray()
+                                decoyPin = ""
+                                scope.launch {
+                                    val ok = withContext(Dispatchers.Default) {
+                                        try { keyManager.configureDecoyPin(chars) } finally { RamZeroizer.zero(chars) }
+                                    }
+                                    decoySavedMsg = if (ok) "Decoy PIN saved" else "Failed to save"
                                 }
-                                decoySavedMsg = if (ok) "Decoy PIN saved" else "Failed to save"
                             }
                         }
                     ) {
-                        Text("Save")
+                        Text(if (isPro) "Save" else "Pro")
                     }
                 }
                 decoySavedMsg?.let {

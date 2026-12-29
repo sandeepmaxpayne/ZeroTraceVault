@@ -70,10 +70,16 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.documentfile.provider.DocumentFile
+import androidx.work.OneTimeWorkRequestBuilder
+import androidx.work.WorkManager
+import androidx.work.workDataOf
+import com.zerotrace.vault.billing.SubscriptionEntitlements
 import com.zerotrace.vault.core.crypto.AesGcmGpuEngine
 import com.zerotrace.vault.core.crypto.BenchmarkResult
 import com.zerotrace.vault.core.crypto.ComputeBackend
+import com.zerotrace.vault.core.crypto.EncryptionSpeedMode
 import com.zerotrace.vault.core.crypto.VaultKeyManager
+import com.zerotrace.vault.core.crypto.resolveEncryptionConfig
 import com.zerotrace.vault.core.security.RamZeroizer
 import com.zerotrace.vault.core.security.VaultSessionManager
 import com.zerotrace.vault.data.container.ContainerMode
@@ -85,15 +91,24 @@ import com.zerotrace.vault.data.container.EncryptionProgress
 import com.zerotrace.vault.data.container.SelectedSourceFile
 import com.zerotrace.vault.data.drive.LocalVaultStorageProvider
 import com.zerotrace.vault.data.prefs.VaultSettings
+import com.zerotrace.vault.data.worker.EncryptionWorker
 import com.zerotrace.vault.ui.components.ComputeEnginePill
 import com.zerotrace.vault.ui.components.StatusPill
 import com.zerotrace.vault.ui.components.VaultCard
 import com.zerotrace.vault.ui.components.formatBytes
 import com.zerotrace.vault.ui.theme.CryptoBadgeTextStyle
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
+import java.util.Collections
 import java.util.Locale
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 
 private enum class OutputTarget(val label: String) {
     LOCAL_VAULT("Vault"),
@@ -108,12 +123,17 @@ private enum class OutputTarget(val label: String) {
  * - Select multiple files OR a whole folder
  * - Encrypt One by One OR Combine into Folder & Encrypt
  * - GPU primary (Vulkan -> GLES 3.1) with automatic transparent CPU fallback
+ * - Honest Encryption Performance Modes: Battery Saver (64 KB), Hardware Fast (256 KB),
+ *   and Pro Turbo Batch (2 MB I/O buffer, 3 parallel files + WorkManager background mode)
  * - Compact Light design aligned with Blueprint v4 semantic tokens
  */
 @Composable
 fun CompactEncryptScreen(
     settings: VaultSettings,
     keyManager: VaultKeyManager,
+    isPro: Boolean,
+    onSpeedModeChange: (EncryptionSpeedMode) -> Unit,
+    onRequestProUpgrade: (reason: String?) -> Unit,
     onEncryptionCompleted: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -121,21 +141,24 @@ fun CompactEncryptScreen(
     val scope = rememberCoroutineScope()
     val telemetry by AesGcmGpuEngine.telemetry.collectAsState()
     val isDecoy by VaultSessionManager.isDecoyMode.collectAsState()
+    val pipelineConfig = resolveEncryptionConfig(settings.encryptionSpeedMode, isPro)
 
     val selectedFiles = remember { mutableStateListOf<SelectedSourceFile>() }
     var encryptMode by remember { mutableStateOf(ContainerMode.SINGLE_FILE) }
     var folderName by remember { mutableStateOf("Vault_Bundle_2026") }
     var outputTarget by remember { mutableStateOf(OutputTarget.LOCAL_VAULT) }
     var exportTreeUri by remember { mutableStateOf<Uri?>(null) }
+    var runInBackground by remember { mutableStateOf(false) }
 
     var stripExif by remember(settings.stripExifByDefault) { mutableStateOf(settings.stripExifByDefault) }
     var fastStartMp4 by remember(settings.fastStartMp4ByDefault) { mutableStateOf(settings.fastStartMp4ByDefault) }
-    var embedThumbs by remember { mutableStateOf(true) }
+    var embedThumbs by remember(isPro) { mutableStateOf(isPro) }
 
     var isEncrypting by remember { mutableStateOf(false) }
     var progressState by remember { mutableStateOf<EncryptionProgress?>(null) }
     var completedResults by remember { mutableStateOf<List<EncryptionOutputItem>>(emptyList()) }
     var lastExportedSelfContained by remember { mutableStateOf(false) }
+    var backgroundEnqueuedMsg by remember { mutableStateOf<String?>(null) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
 
     var isBenchmarking by remember { mutableStateOf(false) }
@@ -224,6 +247,11 @@ fun CompactEncryptScreen(
 
     fun startEncryption() {
         if (selectedFiles.isEmpty() || isEncrypting) return
+        val oversized = selectedFiles.firstOrNull { !SubscriptionEntitlements.isFileSizeAllowed(it.sizeBytes, isPro) }
+        if (oversized != null) {
+            onRequestProUpgrade("Files over 500 MB require Pro (${oversized.displayName})")
+            return
+        }
         val vmk = VaultSessionManager.borrowVmkCopy()
         if (vmk == null) {
             errorMessage = "Vault is locked. Unlock before encrypting."
@@ -236,13 +264,40 @@ fun CompactEncryptScreen(
         }
 
         val filesSnapshot = selectedFiles.toList()
-        val options = EncryptionOptions(
+        val effectiveOptions = EncryptionOptions(
             mode = encryptMode,
             folderName = folderName.trim().ifBlank { "Vault_Bundle_2026" },
             stripExif = stripExif,
             fastStartMp4 = fastStartMp4,
-            embedThumbnails = embedThumbs
+            embedThumbnails = embedThumbs && isPro,
+            ioBufferSizeBytes = pipelineConfig.bufferSizeBytes
         )
+
+        // Pro Turbo Batch background execution via WorkManager (Local Vault output)
+        if (runInBackground && pipelineConfig.allowBackgroundService && outputTarget == OutputTarget.LOCAL_VAULT) {
+            RamZeroizer.zero(vmk)
+            val request = OneTimeWorkRequestBuilder<EncryptionWorker>()
+                .setInputData(
+                    workDataOf(
+                        EncryptionWorker.KEY_URIS to filesSnapshot.map { it.uri.toString() }.toTypedArray(),
+                        EncryptionWorker.KEY_MODE to effectiveOptions.mode.wireName,
+                        EncryptionWorker.KEY_FOLDER_NAME to effectiveOptions.folderName,
+                        EncryptionWorker.KEY_STRIP_EXIF to effectiveOptions.stripExif,
+                        EncryptionWorker.KEY_FAST_START to effectiveOptions.fastStartMp4,
+                        EncryptionWorker.KEY_EMBED_THUMBS to effectiveOptions.embedThumbnails,
+                        EncryptionWorker.KEY_IO_BUFFER_BYTES to effectiveOptions.ioBufferSizeBytes
+                    )
+                )
+                .build()
+            WorkManager.getInstance(context).enqueue(request)
+            selectedFiles.clear()
+            errorMessage = null
+            completedResults = emptyList()
+            backgroundEnqueuedMsg = "Queued ${filesSnapshot.size} file${if (filesSnapshot.size == 1) "" else "s"} in Turbo Background Service. Check notifications for progress."
+            onEncryptionCompleted()
+            return
+        }
+
         val localStore = LocalVaultStorageProvider(context, isDecoy)
         val exportUri = exportTreeUri
         val exportingToFolder = outputTarget == OutputTarget.EXPORT_FOLDER && exportUri != null
@@ -250,19 +305,20 @@ fun CompactEncryptScreen(
 
         isEncrypting = true
         errorMessage = null
+        backgroundEnqueuedMsg = null
         completedResults = emptyList()
         lastExportedSelfContained = false
         progressState = EncryptionProgress(0, filesSnapshot.size, "Initializing…", 0L, totalSelectedBytes, telemetry.activeBackend, 0.0)
 
         scope.launch {
-            val results = mutableListOf<EncryptionOutputItem>()
+            val results = Collections.synchronizedList(mutableListOf<EncryptionOutputItem>())
             var failure: String? = null
-            var wroteFooter = false
+            val wroteFooter = AtomicBoolean(false)
             withContext(Dispatchers.IO) {
                 try {
                     val portableKeyJson = if (attachKeyFooter) keyManager.exportPortableKeyJson() else null
-                    if (options.mode == ContainerMode.BUNDLE_FOLDER) {
-                        val safeName = "${EncvChunkEncryptor.sanitizeFileName(options.folderName)}.encv"
+                    if (effectiveOptions.mode == ContainerMode.BUNDLE_FOLDER) {
+                        val safeName = "${EncvChunkEncryptor.sanitizeFileName(effectiveOptions.folderName)}.encv"
                         val outStream = if (exportingToFolder && exportUri != null) {
                             val tree = DocumentFile.fromTreeUri(context, exportUri)
                                 ?: error("Cannot access export folder")
@@ -275,14 +331,56 @@ fun CompactEncryptScreen(
                         }
                         outStream.use { out ->
                             val item = EncvChunkEncryptor.encryptFolderBundle(
-                                context, filesSnapshot, out, vmk, options
+                                context, filesSnapshot, out, vmk, effectiveOptions
                             ) { prog -> progressState = prog }
                             if (portableKeyJson != null) {
                                 EncvKeyFooter.writeFooter(out, portableKeyJson)
                                 out.flush()
-                                wroteFooter = true
+                                wroteFooter.set(true)
                             }
                             results.add(item)
+                        }
+                    } else if (pipelineConfig.maxConcurrentFiles > 1 && filesSnapshot.size > 1) {
+                        // Pro Turbo Batch: parallel multi-file encryption capped by maxConcurrentFiles (3)
+                        val semaphore = Semaphore(pipelineConfig.maxConcurrentFiles)
+                        val totalDone = AtomicLong(0L)
+                        val lastSeen = Collections.synchronizedMap(mutableMapOf<Int, Long>())
+                        coroutineScope {
+                            filesSnapshot.mapIndexed { idx, src ->
+                                async(Dispatchers.IO) {
+                                    semaphore.withPermit {
+                                        val safeName = "${EncvChunkEncryptor.sanitizeFileName(src.displayName)}.encv"
+                                        val outStream = if (exportingToFolder && exportUri != null) {
+                                            val tree = DocumentFile.fromTreeUri(context, exportUri)
+                                                ?: error("Cannot access export folder")
+                                            val created = tree.createFile("application/octet-stream", safeName)
+                                                ?: error("Unable to create $safeName")
+                                            context.contentResolver.openOutputStream(created.uri)
+                                                ?: error("Unable to write to $safeName")
+                                        } else {
+                                            localStore.openContainerOutputStream(localStore.allocateNewContainerFile())
+                                        }
+                                        outStream.use { out ->
+                                            val item = EncvChunkEncryptor.encryptSingleFile(
+                                                context, src, out, vmk, effectiveOptions, idx, filesSnapshot.size
+                                            ) { prog ->
+                                                val prev = lastSeen.put(idx, prog.bytesProcessed) ?: 0L
+                                                val agg = totalDone.addAndGet((prog.bytesProcessed - prev).coerceAtLeast(0L))
+                                                progressState = prog.copy(
+                                                    bytesProcessed = agg.coerceAtMost(totalSelectedBytes.coerceAtLeast(agg)),
+                                                    totalBytes = totalSelectedBytes.coerceAtLeast(agg)
+                                                )
+                                            }
+                                            if (portableKeyJson != null) {
+                                                EncvKeyFooter.writeFooter(out, portableKeyJson)
+                                                out.flush()
+                                                wroteFooter.set(true)
+                                            }
+                                            results.add(item)
+                                        }
+                                    }
+                                }
+                            }.awaitAll()
                         }
                     } else {
                         filesSnapshot.forEachIndexed { idx, src ->
@@ -299,12 +397,12 @@ fun CompactEncryptScreen(
                             }
                             outStream.use { out ->
                                 val item = EncvChunkEncryptor.encryptSingleFile(
-                                    context, src, out, vmk, options, idx, filesSnapshot.size
+                                    context, src, out, vmk, effectiveOptions, idx, filesSnapshot.size
                                 ) { prog -> progressState = prog }
                                 if (portableKeyJson != null) {
                                     EncvKeyFooter.writeFooter(out, portableKeyJson)
                                     out.flush()
-                                    wroteFooter = true
+                                    wroteFooter.set(true)
                                 }
                                 results.add(item)
                             }
@@ -322,8 +420,8 @@ fun CompactEncryptScreen(
             if (failure != null) {
                 errorMessage = failure
             } else {
-                lastExportedSelfContained = wroteFooter
-                completedResults = results
+                lastExportedSelfContained = wroteFooter.get()
+                completedResults = results.toList()
                 selectedFiles.clear()
                 onEncryptionCompleted()
             }
@@ -529,7 +627,43 @@ fun CompactEncryptScreen(
                     ) {
                         CompactOptionChip("Strip EXIF", stripExif) { stripExif = !stripExif }
                         CompactOptionChip("MP4 Fast-Start", fastStartMp4) { fastStartMp4 = !fastStartMp4 }
-                        CompactOptionChip("Thumbnails", embedThumbs) { embedThumbs = !embedThumbs }
+                        CompactOptionChip(
+                            label = if (isPro) "Thumbnails" else "Thumbs • PRO",
+                            selected = embedThumbs && isPro
+                        ) {
+                            if (!isPro) {
+                                onRequestProUpgrade("Unlock Encrypted Thumbnail Previews with Pro")
+                            } else {
+                                embedThumbs = !embedThumbs
+                            }
+                        }
+                    }
+
+                    // Honest Pipeline Speed Mode Row (64 KB / 256 KB Free; Turbo 2 MB x3 Pro)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Text(
+                            "Mode:",
+                            style = CryptoBadgeTextStyle,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        EncryptionSpeedMode.entries.forEach { mode ->
+                            val locked = mode.requiresPro && !isPro
+                            val active = pipelineConfig.effectiveMode == mode
+                            CompactOptionChip(
+                                label = if (locked) "${mode.shortLabel} • PRO" else mode.shortLabel,
+                                selected = active
+                            ) {
+                                if (locked) {
+                                    onRequestProUpgrade("Unlock Turbo Batch (2 MB • 3× parallel + background) with Pro")
+                                } else {
+                                    onSpeedModeChange(mode)
+                                }
+                            }
+                        }
                     }
 
                     // Destination row
@@ -550,11 +684,56 @@ fun CompactEncryptScreen(
                             label = if (exportTreeUri != null) "Folder Ready" else "Export Folder",
                             selected = outputTarget == OutputTarget.EXPORT_FOLDER
                         ) {
+                            runInBackground = false
                             if (exportTreeUri == null) {
                                 exportFolderPicker.launch(null)
                             } else {
                                 outputTarget = OutputTarget.EXPORT_FOLDER
                             }
+                        }
+                        if (outputTarget == OutputTarget.LOCAL_VAULT) {
+                            CompactOptionChip(
+                                label = if (isPro && pipelineConfig.allowBackgroundService) "Background" else "BG • PRO",
+                                selected = runInBackground && pipelineConfig.allowBackgroundService
+                            ) {
+                                if (!isPro) {
+                                    onRequestProUpgrade("Unlock Background Encryption Service with Pro")
+                                } else if (!pipelineConfig.allowBackgroundService) {
+                                    onSpeedModeChange(EncryptionSpeedMode.TURBO_BATCH)
+                                    runInBackground = true
+                                } else {
+                                    runInBackground = !runInBackground
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Background WorkManager Queued Banner
+        backgroundEnqueuedMsg?.let { bgMsg ->
+            item {
+                VaultCard(
+                    modifier = Modifier.fillMaxWidth(),
+                    containerColor = MaterialTheme.colorScheme.secondary.copy(alpha = 0.08f),
+                    borderColor = MaterialTheme.colorScheme.secondary.copy(alpha = 0.4f)
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(10.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = bgMsg,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.secondary,
+                            modifier = Modifier.weight(1f)
+                        )
+                        IconButton(onClick = { backgroundEnqueuedMsg = null }, modifier = Modifier.size(24.dp)) {
+                            Icon(Icons.Rounded.Close, contentDescription = "Dismiss", modifier = Modifier.size(14.dp))
                         }
                     }
                 }
@@ -741,6 +920,7 @@ fun CompactEncryptScreen(
                             CompactFileRow(
                                 file = file,
                                 enabled = !isEncrypting,
+                                isOversizedForFree = !SubscriptionEntitlements.isFileSizeAllowed(file.sizeBytes, isPro),
                                 onRemove = { selectedFiles.removeAt(idx) }
                             )
                         }
@@ -850,6 +1030,7 @@ private fun CompactOptionChip(
 private fun CompactFileRow(
     file: SelectedSourceFile,
     enabled: Boolean,
+    isOversizedForFree: Boolean,
     onRemove: () -> Unit
 ) {
     val icon = when {
@@ -883,12 +1064,20 @@ private fun CompactFileRow(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
-            Text(
-                text = "${file.mimeType.substringAfter('/')} • ${formatBytes(file.sizeBytes)}",
-                style = CryptoBadgeTextStyle,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1
-            )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Text(
+                    text = "${file.mimeType.substringAfter('/')} • ${formatBytes(file.sizeBytes)}",
+                    style = CryptoBadgeTextStyle,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1
+                )
+                if (isOversizedForFree) {
+                    StatusPill(">500 MB • PRO", MaterialTheme.colorScheme.error, showDot = false)
+                }
+            }
         }
         if (enabled) {
             IconButton(onClick = onRemove, modifier = Modifier.size(28.dp)) {

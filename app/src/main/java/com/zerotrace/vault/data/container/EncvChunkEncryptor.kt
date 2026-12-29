@@ -28,7 +28,8 @@ data class EncryptionOptions(
     val stripExif: Boolean = true,
     val fastStartMp4: Boolean = true,
     val embedThumbnails: Boolean = true,
-    val plainChunkSize: Int = EncvFormat.DEFAULT_PLAIN_CHUNK_SIZE
+    val plainChunkSize: Int = EncvFormat.DEFAULT_PLAIN_CHUNK_SIZE,
+    val ioBufferSizeBytes: Int = EncvFormat.DEFAULT_PLAIN_CHUNK_SIZE
 )
 
 data class EncryptionProgress(
@@ -161,7 +162,8 @@ object EncvChunkEncryptor {
         var processed = 0L
         var encryptedWritten = headerBytes.size.toLong()
         try {
-            val out = BufferedOutputStream(outputStream, options.plainChunkSize + 64 * 1024)
+            val ioBuf = options.ioBufferSizeBytes.coerceAtLeast(16 * 1024)
+            val out = BufferedOutputStream(outputStream, ioBuf)
             out.write(headerBytes)
 
             val input: InputStream = if (preprocessBytes != null) {
@@ -170,7 +172,7 @@ object EncvChunkEncryptor {
                 BufferedInputStream(
                     context.contentResolver.openInputStream(source.uri)
                         ?: error("Unable to open input stream for ${source.displayName}"),
-                    options.plainChunkSize
+                    ioBuf
                 )
             }
 
@@ -294,7 +296,8 @@ object EncvChunkEncryptor {
         var chunkIndex = 0L
         val chunkAccum = ByteArray(options.plainChunkSize)
         var accumLen = 0
-        val out = BufferedOutputStream(outputStream, options.plainChunkSize + 64 * 1024)
+        val ioBuf = options.ioBufferSizeBytes.coerceAtLeast(16 * 1024)
+        val out = BufferedOutputStream(outputStream, ioBuf)
 
         fun flushChunk(finalFlush: Boolean) {
             while (accumLen >= options.plainChunkSize || (finalFlush && accumLen > 0)) {
@@ -347,7 +350,7 @@ object EncvChunkEncryptor {
             out.write(headerBytes)
             feedBytes(manifestPreamble, 0, manifestPreamble.size, 0, "Folder index")
 
-            val readBuf = ByteArray(128 * 1024)
+            val readBuf = ByteArray(ioBuf.coerceIn(64 * 1024, 2 * 1024 * 1024))
             resolvedSizes.forEachIndexed { idx, (src, expectedSize, _) ->
                 var writtenForFile = 0L
                 context.contentResolver.openInputStream(src.uri)?.use { stream ->

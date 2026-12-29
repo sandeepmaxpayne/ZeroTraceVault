@@ -116,6 +116,8 @@ import java.util.Locale
 fun EncryptedCloudGalleryScreen(
     refreshToken: Int,
     keyManager: VaultKeyManager,
+    isPro: Boolean = false,
+    onRequestProUpgrade: (reason: String?) -> Unit = {},
     onPlayMedia: (VaultItemDescriptor) -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -129,6 +131,7 @@ fun EncryptedCloudGalleryScreen(
     var items by remember { mutableStateOf<List<VaultItemDescriptor>>(emptyList()) }
     var isLoading by remember { mutableStateOf(false) }
     var statusMessage by remember { mutableStateOf<String?>(null) }
+    var streamingGateItem by remember { mutableStateOf<VaultItemDescriptor?>(null) }
 
     // Bundle folder dialog state (owns optional foreignVmk unwrapped from ECKEYF01 footer)
     var openBundleItem by remember { mutableStateOf<VaultItemDescriptor?>(null) }
@@ -429,7 +432,11 @@ fun EncryptedCloudGalleryScreen(
                 }
             }
             meta.mimeType.startsWith("video/") || meta.mimeType.startsWith("audio/") -> {
-                onPlayMedia(item)
+                if (isPro) {
+                    onPlayMedia(item)
+                } else {
+                    streamingGateItem = item
+                }
             }
             else -> {
                 pendingSingleExtract = Triple(item, null, null)
@@ -607,6 +614,7 @@ fun EncryptedCloudGalleryScreen(
                     GalleryGridCard(
                         item = item,
                         privacyBlur = privacyBlur,
+                        showThumbnails = isPro,
                         canExport = item.header != null && !isDecoy,
                         onOpen = { openItem(item) },
                         onExport = {
@@ -969,12 +977,50 @@ fun EncryptedCloudGalleryScreen(
             }
         )
     }
+    // Free-tier streaming gate (always offers full-download decrypt as free alternative)
+    streamingGateItem?.let { target ->
+        val mediaName = target.header?.metadata?.originalName ?: target.opaqueFileName
+        AlertDialog(
+            onDismissRequest = { streamingGateItem = null },
+            containerColor = MaterialTheme.colorScheme.surface,
+            title = { Text("Instant Streaming is a Pro Feature") },
+            text = {
+                Text(
+                    "Upgrade to Zero-Trace Pro to stream \"$mediaName\" on-the-fly in RAM with zero disk writes. On the Free plan, you can always decrypt and save the full file to play offline.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            },
+            dismissButton = {
+                OutlinedButton(
+                    onClick = {
+                        streamingGateItem = null
+                        pendingSingleExtract = Triple(target, null, null)
+                        saveSingleLauncher.launch(mediaName)
+                    }
+                ) {
+                    Text("Decrypt & Save")
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        streamingGateItem = null
+                        onRequestProUpgrade("Unlock Instant Encrypted Video & Audio Streaming with Pro")
+                    }
+                ) {
+                    Text("Upgrade to Pro")
+                }
+            }
+        )
+    }
 }
 
 @Composable
 private fun GalleryGridCard(
     item: VaultItemDescriptor,
     privacyBlur: Boolean,
+    showThumbnails: Boolean,
     canExport: Boolean,
     onOpen: () -> Unit,
     onExport: () -> Unit,
@@ -983,8 +1029,8 @@ private fun GalleryGridCard(
 ) {
     val meta = item.header?.metadata
     val isLockedForeign = item.header == null && item.hasKeyFooter
-    val thumbBitmap = remember(item.id, meta?.thumbnailWebp?.size) {
-        RamThumbnailLoader.getOrDecode(item.id, meta?.thumbnailWebp)
+    val thumbBitmap = remember(item.id, meta?.thumbnailWebp?.size, showThumbnails) {
+        if (showThumbnails) RamThumbnailLoader.getOrDecode(item.id, meta?.thumbnailWebp) else null
     }
     val isVideo = meta?.mimeType?.startsWith("video/") == true
     val isAudio = meta?.mimeType?.startsWith("audio/") == true

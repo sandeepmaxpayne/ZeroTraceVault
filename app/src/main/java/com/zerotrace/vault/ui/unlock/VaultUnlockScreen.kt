@@ -98,6 +98,8 @@ import kotlinx.coroutines.withContext
 fun VaultUnlockScreen(
     keyManager: VaultKeyManager,
     darkMode: Boolean,
+    isPro: Boolean = false,
+    onRequestProUpgrade: (reason: String?) -> Unit = {},
     onToggleTheme: () -> Unit,
     onUnlocked: () -> Unit
 ) {
@@ -214,6 +216,11 @@ fun VaultUnlockScreen(
     }
 
     fun launchBiometricEnroll(vmk: ByteArray) {
+        if (!isPro) {
+            VaultSessionManager.unlock(vmk, decoy = false)
+            onUnlocked()
+            return
+        }
         val encCipher = BiometricKeystoreHelper.initEncryptCipherOrNull(context)
         if (encCipher == null) {
             VaultSessionManager.unlock(vmk, decoy = false)
@@ -232,9 +239,9 @@ fun VaultUnlockScreen(
         bioUnlockLauncher.launch(request)
     }
 
-    // Auto-launch BiometricPrompt once on startup if initialized & enrolled (Blueprint Section 8B)
-    LaunchedEffect(isInitialized.value, hasBioCopy, strongBioAvailable) {
-        if (!autoBioLaunched && isInitialized.value && hasBioCopy && strongBioAvailable) {
+    // Auto-launch BiometricPrompt once on startup if initialized, Pro, & enrolled
+    LaunchedEffect(isInitialized.value, hasBioCopy, strongBioAvailable, isPro) {
+        if (!autoBioLaunched && isPro && isInitialized.value && hasBioCopy && strongBioAvailable) {
             autoBioLaunched = true
             launchBiometricUnlock()
         }
@@ -344,20 +351,27 @@ fun VaultUnlockScreen(
                     Button(
                         onClick = {
                             errorMsg = null
-                            launchBiometricUnlock()
+                            if (isPro) {
+                                launchBiometricUnlock()
+                            } else {
+                                onRequestProUpgrade("Unlock Hardware Biometric Unlock with Pro")
+                            }
                         },
                         modifier = Modifier
                             .fillMaxWidth()
                             .height(44.dp),
                         shape = RoundedCornerShape(10.dp),
                         colors = ButtonDefaults.buttonColors(
-                            containerColor = MaterialTheme.colorScheme.secondary,
+                            containerColor = if (isPro) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.primary,
                             contentColor = MaterialTheme.colorScheme.onSecondary
                         )
                     ) {
                         Icon(Icons.Rounded.Fingerprint, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(8.dp))
-                        Text("Unlock with Biometrics", fontWeight = FontWeight.SemiBold)
+                        Text(
+                            text = if (isPro) "Unlock with Biometrics" else "Biometric Unlock (PRO)",
+                            fontWeight = FontWeight.SemiBold
+                        )
                     }
 
                     Row(

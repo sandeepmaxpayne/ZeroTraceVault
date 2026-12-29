@@ -51,6 +51,8 @@ import kotlinx.coroutines.delay
 fun ZeroTracePlayerScreen(
     item: VaultItemDescriptor,
     panicSensorsEnabled: Boolean,
+    isPro: Boolean = false,
+    onRequestProUpgrade: (reason: String?) -> Unit = {},
     onClose: () -> Unit,
     onPanicLock: () -> Unit
 ) {
@@ -190,10 +192,14 @@ fun ZeroTracePlayerScreen(
             },
             onSeekTo = { pos -> exoPlayer.seekTo(pos) },
             onCycleSpeed = {
-                val speeds = listOf(0.5f, 1.0f, 1.25f, 1.5f, 2.0f)
-                val next = speeds[(speeds.indexOfFirst { it == speed } + 1) % speeds.size]
-                speed = next
-                exoPlayer.setPlaybackSpeed(next)
+                if (!isPro) {
+                    onRequestProUpgrade("Unlock Playback Speed Controls with Pro")
+                } else {
+                    val speeds = listOf(0.5f, 1.0f, 1.25f, 1.5f, 2.0f)
+                    val next = speeds[(speeds.indexOfFirst { it == speed } + 1) % speeds.size]
+                    speed = next
+                    exoPlayer.setPlaybackSpeed(next)
+                }
             },
             onToggleAbLoop = {
                 when {

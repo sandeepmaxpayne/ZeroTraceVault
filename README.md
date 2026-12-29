@@ -210,6 +210,28 @@ Then regenerate `app/src/main/cpp/aes256_ctr_spv.h` as a `uint32_t` little-endia
 
 ---
 
+## Free vs. Pro Subscriptions (Google Play Billing 9.2.1)
+
+Zero-Trace Vault follows a **Trust-First Freemium** model — core **AES-256-GCM encryption, decryption, recovery phrase, and self-contained `.encv` export/unlock are always free** (users never lose access to existing files when a plan expires).
+
+| Feature | Free Tier (`₹0`) | Pro (`monthly-plan` / `yearly-plan`) |
+|---|---|---|
+| **Encryption** | Full AES-256-GCM (GPU primary → ARM AES-NI CPU) | Same unthrottled AES-256-GCM |
+| **Performance Mode** | **Battery Saver** (`64 KB`, 1 file) & **Hardware Fast** (`256 KB`, 1 file) | **Turbo Batch & Background** (`2 MB` I/O buffer, `3×` parallel files, `WorkManager` background service) |
+| **File Size Limit** | Up to `500 MB` per file | Unlimited (multi-GB 4K videos) |
+| **Video / Audio Playback** | Full decrypt & save locally | Instant on-the-fly chunked RAM streaming + playback speed (`0.5×–2.0×`) |
+| **Thumbnails & Unlock** | Master password + 12-word recovery | Encrypted RAM thumbnails + Class 3 **Biometric Unlock** |
+| **Stealth & Security** | Panic sensors & default `1m` auto-lock | **Decoy / Duress PIN**, **Calculator Disguise** icon, custom auto-lock |
+
+### Play Console Setup
+- **Library:** `com.android.billingclient:billing-ktx:9.2.1` (exceeds Play's Billing 8.0+ gate) with `enableAutoServiceReconnection()`, live localized pricing/trial checks, and `!purchase.isSuspended` renewal checks.
+- **Offline Fallback Cache:** Hardware-backed **Android Keystore AES-256-GCM + Jetpack DataStore** (7-day offline grace window — replaces deprecated `androidx.security:security-crypto` / `EncryptedSharedPreferences`).
+- **Parent Subscription ID:** `vault_pro_subscription`
+  - **Base Plan 1:** `monthly-plan` (`P1M`, recommended `₹119/month` / `$2.49/month`, optional 7-day free trial offer)
+  - **Base Plan 2:** `yearly-plan` (`P1Y`, recommended `₹799/year` / `$19.99/year`, optional 7-day free trial offer)
+
+---
+
 ## Google Play Compliance Highlights
 
 - `targetSdk = 36`, `compileSdk = 37.2`, `minSdk = 26`
