@@ -1,0 +1,12 @@
+[
+  {
+    "relation": ["delegate_permission/common.handle_all_urls"],
+    "target": {
+      "namespace": "android_app",
+      "package_name": "com.zerotrace.vault",
+      "sha256_cert_fingerprints": [
+        "45:B3:40:08:CB:32:21:41:F0:98:F0:3A:4A:64:C7:CD:CF:A0:A5:AC:EE:6E:03:81:20:E0:EF:38:27:0B:A4:D3"
+      ]
+    }
+  }
+]

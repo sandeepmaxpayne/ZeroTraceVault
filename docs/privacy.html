@@ -1,0 +1,110 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Privacy Policy — Zero-Trace Vault</title>
+  <link rel="icon" type="image/png" href="assets/icon_512x512.png" />
+  <style>
+    :root {
+      --bg: #F8FAFC;
+      --surface: #FFFFFF;
+      --text: #0F172A;
+      --muted: #475569;
+      --border: #E2E8F0;
+      --primary: #2563EB;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+      background: var(--bg); color: var(--text); line-height: 1.65;
+    }
+    header {
+      background: var(--surface); border-bottom: 1px solid var(--border); padding: 14px 20px;
+    }
+    .header-inner {
+      max-width: 820px; margin: 0 auto; display: flex; align-items: center; justify-content: space-between;
+    }
+    .brand { display: flex; align-items: center; gap: 10px; font-weight: 700; color: var(--text); text-decoration: none; }
+    .brand img { width: 30px; height: 30px; border-radius: 8px; }
+    main {
+      max-width: 820px; margin: 32px auto; padding: 32px 28px;
+      background: var(--surface); border: 1px solid var(--border); border-radius: 16px;
+    }
+    h1 { font-size: 28px; letter-spacing: -0.02em; margin-bottom: 8px; }
+    .meta { font-size: 13px; color: var(--muted); margin-bottom: 24px; padding-bottom: 16px; border-bottom: 1px solid var(--border); }
+    h2 { font-size: 19px; margin: 26px 0 10px; }
+    p, li { color: #334155; font-size: 15px; margin-bottom: 10px; }
+    ul { padding-left: 22px; margin-bottom: 12px; }
+    code { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 13px; background: #F1F5F9; padding: 2px 5px; border-radius: 5px; }
+    a { color: var(--primary); }
+    footer { text-align: center; padding: 24px; font-size: 13px; color: var(--muted); }
+    @media (max-width: 640px) { main { margin: 16px; padding: 22px 18px; } }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="header-inner">
+      <a class="brand" href="index.html">
+        <img src="assets/icon_512x512.png" alt="Zero-Trace Vault icon" />
+        <span>Zero-Trace Vault</span>
+      </a>
+      <a href="index.html" style="font-size:14px;font-weight:600;text-decoration:none;">← Back to Home</a>
+    </div>
+  </header>
+
+  <main>
+    <h1>Privacy Policy — Zero-Trace Vault</h1>
+    <div class="meta">
+      <strong>Package Name:</strong> <code>com.zerotrace.vault</code> &nbsp;•&nbsp;
+      <strong>Effective Date:</strong> December 29, 2026<br />
+      <strong>Contact:</strong> See the developer contact email listed on the Google Play Store page for Zero-Trace Vault.
+    </div>
+
+    <h2>1. Zero-Knowledge Local-First Architecture</h2>
+    <p>Zero-Trace Vault is designed so that <strong>your files, filenames, thumbnails, passwords, recovery phrases, and encryption keys never leave your device</strong> to any developer-operated server.</p>
+    <ul>
+      <li>We do <strong>not</strong> operate a relay server, file-storage cloud, user-account database, or advertising network.</li>
+      <li>All AES-256-GCM encryption, decryption, Argon2id key derivation, EXIF stripping, MP4 fast-start optimization, and media playback run <strong>100% locally on your Android device</strong>.</li>
+      <li>We cannot view, reset, or recover your master password, Vault Master Key (VMK), 12-word recovery phrase, or encrypted <code>.encv</code> files.</li>
+    </ul>
+
+    <h2>2. Data Stored Locally on Your Device</h2>
+    <ul>
+      <li><strong>Encrypted Containers (<code>.encv</code>):</strong> Stored inside app-private storage (<code>primary_vault_store</code> / <code>decoy_vault_store</code>) using opaque filenames, or exported to a folder you explicitly select via the Android Storage Access Framework (SAF).</li>
+      <li><strong>Key Metadata:</strong> Only password-wrapped, recovery-phrase-wrapped, and optional Android Keystore biometric-wrapped copies of your VMK are stored locally in <code>vault_header.json</code>. Plaintext passwords and unwrapped keys exist only in volatile RAM while unlocked and are zeroed on lock or timeout.</li>
+      <li><strong>Preferences &amp; Billing Cache:</strong> App settings (theme, speed mode, auto-lock) are stored in Jetpack DataStore. Purchase entitlement status for the 7-day offline grace window is encrypted using an Android Keystore AES-256-GCM key.</li>
+      <li><strong>Backups:</strong> Android Auto Backup is disabled (<code>android:allowBackup="false"</code>) so unexported vault keys and encrypted files are not automatically uploaded to cloud backup services.</li>
+    </ul>
+
+    <h2>3. Permissions Used</h2>
+    <ul>
+      <li><strong><code>INTERNET</code> / <code>ACCESS_NETWORK_STATE</code>:</strong> Used only for Google Play Billing verification and optional user-initiated direct HTTPS Range requests to storage services you choose to connect. Zero-Trace Vault never contacts developer analytics or tracking servers.</li>
+      <li><strong><code>USE_BIOMETRIC</code> / <code>USE_FINGERPRINT</code>:</strong> Used strictly on-device via AndroidX Biometric (Class 3 <code>CryptoObject</code>) and StrongBox/TEE hardware keystore to unlock your wrapped VMK. Biometric templates never leave your device's secure hardware.</li>
+      <li><strong><code>POST_NOTIFICATIONS</code> / <code>FOREGROUND_SERVICE</code> / <code>FOREGROUND_SERVICE_DATA_SYNC</code>:</strong> Used only when you explicitly start a background local encryption job (<code>WorkManager</code>) to display live encryption progress and prevent OS interruption.</li>
+      <li><strong>File Access (No Broad Storage Permissions):</strong> Files and folders are selected strictly through the Android Storage Access Framework. Zero-Trace Vault does <strong>not</strong> request <code>READ_MEDIA_IMAGES</code>, <code>READ_MEDIA_VIDEO</code>, or <code>MANAGE_EXTERNAL_STORAGE</code>.</li>
+    </ul>
+
+    <h2>4. Google Play Billing &amp; Third-Party SDKs</h2>
+    <ul>
+      <li><strong>Google Play Billing Library (<code>9.2.1</code>):</strong> If you purchase or restore <strong>Zero-Trace Pro</strong> (<code>vault_pro_subscription</code> monthly/yearly or <code>vault_pro_lifetime</code> one-time unlock), payment processing, taxes, and entitlement management are handled directly by Google Play under <a href="https://policies.google.com/privacy">Google's Privacy Policy</a>.</li>
+      <li>Play Billing and its bundled Google transport library (<code>com.google.android.datatransport</code>) may transmit purchase tokens and diagnostic telemetry over encrypted HTTPS to Google Play services solely for billing, fraud prevention, and service reliability.</li>
+      <li>Zero-Trace Vault contains <strong>no ads</strong>, <strong>no ad-tracking SDKs</strong>, and <strong>no third-party AI/LLM APIs</strong>.</li>
+    </ul>
+
+    <h2>5. Data Retention &amp; Deletion</h2>
+    <ul>
+      <li>Zero-Trace Vault has <strong>no cloud user accounts</strong> to delete.</li>
+      <li>Delete any encrypted container inside the <strong>Vault</strong> tab at any time.</li>
+      <li>Uninstalling the app (or clearing App Storage in Android Settings) permanently removes all local vault keys, app-private <code>.encv</code> files, preferences, and cached billing state.</li>
+      <li><strong>Self-Contained Exports:</strong> Files exported with an <code>ECKEYF01</code> footer remain under your sole control wherever you save them; delete those exported files yourself when no longer needed.</li>
+      <li><strong>Subscriptions:</strong> Cancel or manage recurring subscriptions anytime in <strong>Google Play → Payments &amp; subscriptions → Subscriptions</strong>. Canceling stops future renewals while preserving full access to decrypt and export your existing <code>.encv</code> files.</li>
+    </ul>
+
+    <h2>6. Children's Privacy</h2>
+    <p>Zero-Trace Vault is a general-audience privacy and file-encryption utility and is not directed to children under 13.</p>
+  </main>
+
+  <footer>© 2026 Zero-Trace Vault • <a href="index.html">Home</a></footer>
+</body>
+</html>

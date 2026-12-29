@@ -1,0 +1,466 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Zero-Trace Vault — Zero-Knowledge AES-256-GCM File Vault for Android</title>
+  <meta name="description" content="Zero-Trace Vault encrypts any file or folder locally on Android with authenticated AES-256-GCM, GPU compute acceleration, portable self-contained .encv export, and RAM-only media streaming." />
+  <link rel="icon" type="image/png" href="assets/icon_512x512.png" />
+  <meta property="og:title" content="Zero-Trace Vault — AES-256-GCM File Vault for Android" />
+  <meta property="og:description" content="Zero-knowledge, local-first file and folder encryption with portable .encv export and RAM-only streaming." />
+  <meta property="og:image" content="https://sandeepmaxpayne.github.io/ZeroTraceVault/assets/feature_graphic_1024x500.png" />
+  <style>
+    :root {
+      --bg: #F8FAFC;
+      --surface: #FFFFFF;
+      --surface-alt: #F1F5F9;
+      --text: #0F172A;
+      --muted: #475569;
+      --subtle: #64748B;
+      --border: #E2E8F0;
+      --primary: #2563EB;
+      --primary-dark: #1D4ED8;
+      --emerald: #059669;
+      --emerald-bg: #ECFDF5;
+      --emerald-border: #A7F3D0;
+      --blue-bg: #EFF6FF;
+      --blue-border: #BFDBFE;
+      --radius: 16px;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    html { scroll-behavior: smooth; }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.6;
+      -webkit-font-smoothing: antialiased;
+    }
+    a { color: var(--primary); text-decoration: none; }
+    a:hover { text-decoration: underline; }
+
+    /* Header */
+    header {
+      position: sticky; top: 0; z-index: 50;
+      background: rgba(255, 255, 255, 0.92);
+      backdrop-filter: blur(12px);
+      border-bottom: 1px solid var(--border);
+    }
+    .nav {
+      max-width: 1120px; margin: 0 auto; padding: 12px 20px;
+      display: flex; align-items: center; justify-content: space-between; gap: 16px;
+    }
+    .brand {
+      display: flex; align-items: center; gap: 12px; color: var(--text);
+      font-weight: 700; font-size: 18px; letter-spacing: -0.02em;
+    }
+    .brand:hover { text-decoration: none; }
+    .brand img { width: 34px; height: 34px; border-radius: 9px; }
+    .nav-links { display: flex; align-items: center; gap: 20px; flex-wrap: wrap; font-size: 14px; font-weight: 600; }
+    .nav-links a { color: var(--muted); }
+    .nav-links a:hover { color: var(--primary); text-decoration: none; }
+
+    /* Container */
+    .container { max-width: 1120px; margin: 0 auto; padding: 0 20px; }
+
+    /* Hero */
+    .hero {
+      padding: 56px 0 40px;
+      display: grid; grid-template-columns: 1.15fr 0.85fr; gap: 36px; align-items: center;
+    }
+    .badge-row { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 18px; }
+    .pill {
+      display: inline-flex; align-items: center; gap: 6px;
+      padding: 5px 12px; border-radius: 999px; font-size: 12px; font-weight: 700;
+      border: 1px solid var(--blue-border); background: var(--blue-bg); color: var(--primary-dark);
+    }
+    .pill.emerald {
+      border-color: var(--emerald-border); background: var(--emerald-bg); color: #047857;
+    }
+    h1 {
+      font-size: clamp(32px, 4.5vw, 48px);
+      line-height: 1.12; letter-spacing: -0.03em; margin-bottom: 16px;
+    }
+    .hero p { font-size: 17px; color: var(--muted); margin-bottom: 26px; max-width: 560px; }
+    .cta-row { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; }
+    .btn {
+      display: inline-flex; align-items: center; justify-content: center; gap: 8px;
+      padding: 12px 20px; border-radius: 12px; font-weight: 600; font-size: 15px;
+      transition: transform 0.15s ease, background 0.15s ease;
+    }
+    .btn:hover { text-decoration: none; transform: translateY(-1px); }
+    .btn-primary { background: var(--primary); color: #FFFFFF; box-shadow: 0 4px 14px rgba(37, 99, 235, 0.25); }
+    .btn-primary:hover { background: var(--primary-dark); }
+    .btn-outline { background: var(--surface); color: var(--text); border: 1px solid var(--border); }
+    .btn-outline:hover { border-color: #CBD5E1; background: var(--surface-alt); }
+    .hero-card {
+      background: var(--surface); border: 1px solid var(--border); border-radius: 20px;
+      overflow: hidden; box-shadow: 0 12px 32px rgba(15, 23, 42, 0.06);
+    }
+    .hero-card img { width: 100%; display: block; }
+    .hero-meta {
+      padding: 12px 16px; border-top: 1px solid var(--border);
+      display: flex; justify-content: space-between; align-items: center;
+      font-size: 12px; color: var(--subtle); font-weight: 600;
+    }
+
+    /* Sections */
+    section { padding: 48px 0; }
+    .section-head { margin-bottom: 28px; max-width: 680px; }
+    .section-head h2 { font-size: clamp(24px, 3vw, 32px); letter-spacing: -0.02em; margin-bottom: 8px; }
+    .section-head p { color: var(--muted); font-size: 15px; }
+
+    /* Feature Grid */
+    .grid-3 { display: grid; grid-template-columns: repeat(3, 1fr); gap: 16px; }
+    .card {
+      background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius);
+      padding: 20px;
+    }
+    .card-icon {
+      width: 40px; height: 40px; border-radius: 10px;
+      display: flex; align-items: center; justify-content: center;
+      background: var(--blue-bg); color: var(--primary); font-size: 18px; margin-bottom: 12px;
+      border: 1px solid var(--blue-border);
+    }
+    .card-icon.green { background: var(--emerald-bg); color: var(--emerald); border-color: var(--emerald-border); }
+    .card h3 { font-size: 16px; margin-bottom: 6px; letter-spacing: -0.01em; }
+    .card p { font-size: 14px; color: var(--muted); }
+
+    /* Screenshots */
+    .shots {
+      display: grid; grid-template-columns: repeat(5, 1fr); gap: 14px;
+    }
+    .shot {
+      background: var(--surface); border: 1px solid var(--border); border-radius: 16px;
+      overflow: hidden; box-shadow: 0 4px 16px rgba(15, 23, 42, 0.04);
+    }
+    .shot img { width: 100%; display: block; }
+    .shot figcaption {
+      padding: 8px 10px; font-size: 12px; font-weight: 600; color: var(--muted);
+      text-align: center; border-top: 1px solid var(--border);
+    }
+
+    /* Crypto Table */
+    .table-wrap {
+      overflow-x: auto; background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius);
+    }
+    table { width: 100%; border-collapse: collapse; font-size: 14px; text-align: left; }
+    th, td { padding: 13px 16px; border-bottom: 1px solid var(--border); vertical-align: top; }
+    tr:last-child td { border-bottom: none; }
+    th { background: var(--surface-alt); font-size: 12px; text-transform: uppercase; letter-spacing: 0.05em; color: var(--subtle); }
+    code {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      font-size: 12.5px; background: var(--surface-alt); padding: 2px 6px; border-radius: 6px;
+    }
+
+    /* Pricing */
+    .grid-4 { display: grid; grid-template-columns: repeat(4, 1fr); gap: 16px; }
+    .plan {
+      background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius);
+      padding: 20px; display: flex; flex-direction: column; gap: 10px;
+    }
+    .plan.featured { border-color: var(--primary); box-shadow: 0 8px 24px rgba(37, 99, 235, 0.1); }
+    .plan-name { font-size: 15px; font-weight: 700; display: flex; align-items: center; justify-content: space-between; gap: 6px; }
+    .plan-price { font-size: 26px; font-weight: 800; letter-spacing: -0.02em; }
+    .plan-alt { font-size: 13px; color: var(--subtle); font-weight: 600; margin-top: -6px; }
+    .plan ul { list-style: none; display: flex; flex-direction: column; gap: 6px; font-size: 13px; color: var(--muted); }
+    .plan li::before { content: "✓ "; color: var(--emerald); font-weight: 700; }
+    .trust-banner {
+      margin-top: 16px; padding: 14px 18px; border-radius: 12px;
+      background: var(--emerald-bg); border: 1px solid var(--emerald-border);
+      color: #065F46; font-size: 14px;
+    }
+
+    /* Video Section */
+    .video-box {
+      display: grid; grid-template-columns: 300px 1fr; gap: 28px; align-items: center;
+      background: var(--surface); border: 1px solid var(--border); border-radius: 20px; padding: 24px;
+    }
+    .video-box video {
+      width: 100%; border-radius: 16px; border: 1px solid var(--border); background: #0F172A; display: block;
+    }
+
+    /* Footer */
+    footer {
+      border-top: 1px solid var(--border); background: var(--surface);
+      padding: 28px 0; margin-top: 32px; font-size: 13px; color: var(--subtle);
+    }
+    .footer-inner {
+      display: flex; flex-wrap: wrap; gap: 16px; align-items: center; justify-content: space-between;
+    }
+    .footer-links { display: flex; flex-wrap: wrap; gap: 18px; font-weight: 600; }
+
+    @media (max-width: 960px) {
+      .hero { grid-template-columns: 1fr; padding-top: 36px; }
+      .grid-3 { grid-template-columns: repeat(2, 1fr); }
+      .grid-4 { grid-template-columns: repeat(2, 1fr); }
+      .shots { grid-template-columns: repeat(3, 1fr); }
+      .video-box { grid-template-columns: 1fr; }
+      .video-box video { max-width: 320px; margin: 0 auto; }
+    }
+    @media (max-width: 600px) {
+      .nav-links { display: none; }
+      .grid-3, .grid-4 { grid-template-columns: 1fr; }
+      .shots { grid-template-columns: repeat(2, 1fr); }
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="nav">
+      <a class="brand" href="#">
+        <img src="assets/icon_512x512.png" alt="Zero-Trace Vault icon" />
+        <span>Zero-Trace Vault</span>
+      </a>
+      <nav class="nav-links">
+        <a href="#features">Features</a>
+        <a href="#screenshots">Screenshots</a>
+        <a href="#security">Security</a>
+        <a href="#pricing">Plans</a>
+        <a href="privacy.html">Privacy Policy</a>
+      </nav>
+    </div>
+  </header>
+
+  <main class="container">
+    <!-- Hero -->
+    <div class="hero">
+      <div>
+        <div class="badge-row">
+          <span class="pill emerald">Zero-Knowledge • Local-First</span>
+          <span class="pill">AES-256-GCM</span>
+          <span class="pill">Android 8.0+ (API 26–36)</span>
+        </div>
+        <h1>Encrypt any file or folder with zero trace left behind.</h1>
+        <p>
+          <strong>Zero-Trace Vault</strong> is a native Kotlin &amp; Jetpack Compose Android vault built around authenticated <strong>AES-256-GCM</strong> encryption, portable self-contained <code>.encv</code> exports, hardware-accelerated GPU/CPU processing, and RAM-only media streaming.
+        </p>
+        <div class="cta-row">
+          <a class="btn btn-primary" href="#pricing">View Free &amp; Pro Plans</a>
+          <a class="btn btn-outline" href="#demo">Watch Background Demo</a>
+          <a class="btn btn-outline" href="privacy.html">Privacy Policy</a>
+        </div>
+      </div>
+      <div class="hero-card">
+        <img src="assets/feature_graphic_1024x500.png" alt="Zero-Trace Vault Feature Graphic" />
+        <div class="hero-meta">
+          <span>Package: <code>com.zerotrace.vault</code></span>
+          <span>No Ads • No Tracking</span>
+        </div>
+      </div>
+    </div>
+
+    <!-- Features -->
+    <section id="features">
+      <div class="section-head">
+        <h2>Built for speed, privacy, and zero lock-in</h2>
+        <p>No broad storage permissions, no developer relay servers, and no accounts required. Your encryption keys stay strictly under your control.</p>
+      </div>
+      <div class="grid-3">
+        <div class="card">
+          <div class="card-icon">🔒</div>
+          <h3>Any-Format Multi-File &amp; Folder Modes</h3>
+          <p>Select multiple files via Android's Storage Access Framework (SAF) and encrypt <strong>one by one</strong> or combine into a single seekable <code>VBUN0001</code> encrypted folder with zero temp archive on disk.</p>
+        </div>
+        <div class="card">
+          <div class="card-icon green">📦</div>
+          <h3>Portable Self-Contained <code>.encv</code></h3>
+          <p>Exported containers include an optional <code>ECKEYF01</code> encrypted key footer (~500 bytes). Uninstall, reinstall, or switch phones and decrypt using only the file and your password or 12-word recovery phrase.</p>
+        </div>
+        <div class="card">
+          <div class="card-icon">⚡</div>
+          <h3>GPU Compute + CPU Fallback</h3>
+          <p>Runs NIST-verified AES-256-CTR + GHASH via <strong>Vulkan 1.1</strong> or <strong>OpenGL ES 3.1</strong> compute shaders, falling back transparently to multi-core ARMv8 AES-GCM CPU instructions whenever needed.</p>
+        </div>
+        <div class="card">
+          <div class="card-icon green">🎬</div>
+          <h3>RAM-Only Encrypted Media Player</h3>
+          <p>Stream encrypted 4K video and audio directly from 256 KB authenticated chunks through a 6 MiB in-memory ring buffer — zero plaintext bytes written to storage.</p>
+        </div>
+        <div class="card">
+          <div class="card-icon">🛡</div>
+          <h3>Zero-Knowledge Key Hierarchy</h3>
+          <p>Random 256-bit Vault Master Key wrapped with <strong>Argon2id</strong> (64 MiB, t=3, p=1), optional <strong>Class 3 StrongBox/TEE Biometrics</strong>, and a checksummed 12-word recovery phrase.</p>
+        </div>
+        <div class="card">
+          <div class="card-icon green">🕵</div>
+          <h3>Stealth, Decoy &amp; Panic Hygiene</h3>
+          <p>Includes <code>FLAG_SECURE</code> screenshot blocking, face-down/shake panic lock (RAM zeroization), a separate Decoy/Duress PIN vault, EXIF/GPS stripping, and Calculator Disguise mode.</p>
+        </div>
+      </div>
+    </section>
+
+    <!-- Screenshots -->
+    <section id="screenshots">
+      <div class="section-head">
+        <h2>Clean, compact Light Daylight UI (+ Dark OLED)</h2>
+        <p>Designed to keep file selection, encryption status, and playback controls crisp and effortless on every Android screen.</p>
+      </div>
+      <div class="shots">
+        <figure class="shot">
+          <img src="assets/screenshot_1_encrypt.png" alt="Encrypt screen screenshot" />
+          <figcaption>Multi-File &amp; Folder Encrypt</figcaption>
+        </figure>
+        <figure class="shot">
+          <img src="assets/screenshot_2_vault.png" alt="Vault gallery screenshot" />
+          <figcaption>Vault &amp; Portable Export</figcaption>
+        </figure>
+        <figure class="shot">
+          <img src="assets/screenshot_3_player.png" alt="RAM video player screenshot" />
+          <figcaption>RAM-Only Media Player</figcaption>
+        </figure>
+        <figure class="shot">
+          <img src="assets/screenshot_4_unlock.png" alt="Vault unlock screenshot" />
+          <figcaption>Biometrics &amp; Recovery</figcaption>
+        </figure>
+        <figure class="shot">
+          <img src="assets/screenshot_5_pro.png" alt="Free vs Pro screenshot" />
+          <figcaption>Transparent Free vs. Pro</figcaption>
+        </figure>
+      </div>
+    </section>
+
+    <!-- Cryptography -->
+    <section id="security">
+      <div class="section-head">
+        <h2>Cryptography &amp; Compliance Summary</h2>
+        <p>Every layer relies on audited, standard primitives — zero custom ciphers and zero unauthenticated modes.</p>
+      </div>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Layer</th>
+              <th>Standard / Algorithm</th>
+              <th>Parameters &amp; Role</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><strong>Chunk &amp; Header Encryption</strong></td>
+              <td><code>AES-256-GCM</code> (NIST SP 800-38D)</td>
+              <td>256-bit per-file key, unique 96-bit IV per 256 KB chunk, 128-bit GHASH auth tag, AAD binds magic, chunk index &amp; length.</td>
+            </tr>
+            <tr>
+              <td><strong>Key Derivation (File)</strong></td>
+              <td><code>HMAC-SHA256</code> KDF</td>
+              <td>Domain-separated key derived from the 256-bit VMK and a unique 32-byte CSPRNG salt per <code>.encv</code> container.</td>
+            </tr>
+            <tr>
+              <td><strong>Key Derivation (Password)</strong></td>
+              <td><code>Argon2id</code> (RFC 9106 v0x13)</td>
+              <td>64 MiB RAM, 3 iterations, 1 lane, 32-byte salt — memory-hard resistance against offline brute-force attacks.</td>
+            </tr>
+            <tr>
+              <td><strong>Biometric Key Wrap</strong></td>
+              <td>Android Keystore <code>AES-256-GCM</code></td>
+              <td>Class 3 StrongBox / TEE backed, automatically invalidated if new device biometrics are enrolled.</td>
+            </tr>
+            <tr>
+              <td><strong>Play Store Compliance</strong></td>
+              <td><code>targetSdk 36</code> • <code>PBL 9.2.1</code></td>
+              <td>No broad storage permissions, 16 KB ELF aligned native libs, <code>allowBackup="false"</code>, <code>usesCleartextTraffic="false"</code>.</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- Plans -->
+    <section id="pricing">
+      <div class="section-head">
+        <h2>Trust-First Pricing</h2>
+        <p>Core security stays free forever. Paid plans unlock convenience, background throughput, unlimited file sizes, and stealth upgrades via Google Play Billing.</p>
+      </div>
+      <div class="grid-4">
+        <div class="plan">
+          <div class="plan-name"><span>Free Starter</span></div>
+          <div class="plan-price">₹0 / $0</div>
+          <div class="plan-alt">Free forever</div>
+          <ul>
+            <li>Full AES-256-GCM encryption</li>
+            <li>Up to 500 MB per file</li>
+            <li>Battery Saver &amp; Hardware Fast</li>
+            <li>Password + 12-word recovery</li>
+            <li>Self-contained <code>.encv</code> export</li>
+          </ul>
+        </div>
+        <div class="plan">
+          <div class="plan-name"><span>Pro Monthly</span><span class="pill">7-Day Trial</span></div>
+          <div class="plan-price">₹119<span style="font-size:14px;font-weight:600;color:#64748B;"> /mo</span></div>
+          <div class="plan-alt">$2.49 /mo global</div>
+          <ul>
+            <li>Instant RAM media streaming</li>
+            <li>Turbo Batch 3× + background</li>
+            <li>Unlimited file &amp; 4K sizes</li>
+            <li>Biometrics, Decoy &amp; Disguise</li>
+            <li>Cancel anytime on Google Play</li>
+          </ul>
+        </div>
+        <div class="plan featured">
+          <div class="plan-name"><span>Pro Yearly</span><span class="pill emerald">Best Value</span></div>
+          <div class="plan-price">₹799<span style="font-size:14px;font-weight:600;color:#64748B;"> /yr</span></div>
+          <div class="plan-alt">$19.99 /yr global • 7-Day Trial</div>
+          <ul>
+            <li>Everything in Pro Monthly</li>
+            <li>Save 44% (INR) / 33% (USD)</li>
+            <li>7-day free trial (new users)</li>
+            <li>7-day offline grace window</li>
+            <li>Auto-renews; cancel anytime</li>
+          </ul>
+        </div>
+        <div class="plan">
+          <div class="plan-name"><span>Lifetime Unlock</span><span class="pill">One-Time</span></div>
+          <div class="plan-price">₹2,499</div>
+          <div class="plan-alt">$49.99 one-time global</div>
+          <ul>
+            <li>All Pro features forever</li>
+            <li>Single Google Play purchase</li>
+            <li>No recurring subscription</li>
+            <li>Restores automatically on reinstall</li>
+          </ul>
+        </div>
+      </div>
+      <div class="trust-banner">
+        <strong>Always Free Guarantee:</strong> Even if a Pro subscription expires or is canceled, you always retain full access to decrypt, view, and export your existing <code>.encv</code> files. Exact localized prices are displayed by Google Play before checkout.
+      </div>
+    </section>
+
+    <!-- Background Encryption Demo -->
+    <section id="demo">
+      <div class="section-head">
+        <h2>Background Encryption Walkthrough</h2>
+        <p>How Zero-Trace Vault uses <code>FOREGROUND_SERVICE_DATA_SYNC</code> (via Android <code>WorkManager</code>) to keep large user-initiated local encryptions alive safely with a live progress notification.</p>
+      </div>
+      <div class="video-box">
+        <video controls playsinline preload="metadata" poster="assets/screenshot_1_encrypt.png">
+          <source src="assets/fgs_datasync_demo_walkthrough.mp4" type="video/mp4" />
+          Your browser does not support HTML5 video.
+          <a href="assets/fgs_datasync_demo_walkthrough.mp4">Download the walkthrough MP4</a>.
+        </video>
+        <div>
+          <h3 style="font-size:20px;margin-bottom:10px;">User-Initiated Local Processing</h3>
+          <p style="color:var(--muted);font-size:15px;margin-bottom:14px;">
+            When you select large files or folders in <strong>Turbo Batch</strong> mode with background execution enabled, <code>EncryptionWorker</code> starts a foreground job under notification channel <strong>Encryption Jobs</strong> (<em>"Zero-Trace Vault Encryption"</em>).
+          </p>
+          <p style="color:var(--muted);font-size:14px;margin-bottom:16px;">
+            Zero cloud upload occurs inside this worker — encrypted <code>.encv</code> containers are written directly to app-private storage, keys are zeroed from RAM when complete, and the foreground service stops automatically.
+          </p>
+          <a class="btn btn-outline" href="assets/fgs_datasync_demo_walkthrough.mp4" download>Download MP4 (590 KB)</a>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer>
+    <div class="container footer-inner">
+      <div>© 2026 Zero-Trace Vault • Package <code>com.zerotrace.vault</code></div>
+      <div class="footer-links">
+        <a href="privacy.html">Privacy Policy</a>
+        <a href="https://github.com/sandeepmaxpayne/ZeroTraceVault">GitHub Repository</a>
+        <a href=".well-known/assetlinks.json">Digital Asset Links</a>
+      </div>
+    </div>
+  </footer>
+</body>
+</html>
