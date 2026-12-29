@@ -102,7 +102,7 @@ private enum class OutputTarget(val label: String) {
  * Compact Light-first File Picker & AES-256-GCM Encryption Workspace.
  *
  * Explicitly fulfills every user requirement:
- * - Source file can be ANY format (*/* via SAF, zero broad storage permissions)
+ * - Source file can be ANY format (any MIME type via SAF, zero broad storage permissions)
  * - Select multiple files OR a whole folder
  * - Encrypt One by One OR Combine into Folder & Encrypt
  * - GPU primary (Vulkan -> GLES 3.1) with automatic transparent CPU fallback
