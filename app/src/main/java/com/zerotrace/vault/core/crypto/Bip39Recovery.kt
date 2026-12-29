@@ -39,7 +39,7 @@ object RecoveryPhraseGenerator {
         "raven","realm","reed","relay","ridge","ripple","river","robin","rocket","rose",
         "ruby","runway","saffron","sage","sail","salmon","sand","sapphire","saturn","scale",
         "scarf","scroll","sector","seed","shadow","shell","shield","shore","signal","silver",
-        "sketch","slate","smoke","snow","solar","spark","sphere","spice","spiral","spring"
+        "sketch","slate","smoke","snow","solar","spark"
     ).also { check(it.size == 256) }
 
     private val WORD_TO_INDEX: Map<String, Int> = WORDLIST.withIndex().associate { (i, w) -> w to i }
