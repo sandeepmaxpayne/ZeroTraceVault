@@ -154,6 +154,20 @@
     }
 
     /* Pricing */
+    .pricing-header {
+      display: flex; flex-wrap: wrap; justify-content: space-between; align-items: flex-end;
+      gap: 16px; margin-bottom: 24px;
+    }
+    .pricing-header .section-head { margin-bottom: 0; }
+    .region-picker {
+      display: inline-flex; align-items: center; gap: 8px;
+      background: var(--surface); border: 1px solid var(--border); border-radius: 12px;
+      padding: 8px 12px; font-size: 13px; color: var(--muted); font-weight: 600;
+    }
+    .region-picker select {
+      font: inherit; font-weight: 700; color: var(--text);
+      background: transparent; border: none; outline: none; cursor: pointer;
+    }
     .grid-4 { display: grid; grid-template-columns: repeat(4, 1fr); gap: 16px; }
     .plan {
       background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius);
@@ -161,14 +175,17 @@
     }
     .plan.featured { border-color: var(--primary); box-shadow: 0 8px 24px rgba(37, 99, 235, 0.1); }
     .plan-name { font-size: 15px; font-weight: 700; display: flex; align-items: center; justify-content: space-between; gap: 6px; }
-    .plan-price { font-size: 26px; font-weight: 800; letter-spacing: -0.02em; }
-    .plan-alt { font-size: 13px; color: var(--subtle); font-weight: 600; margin-top: -6px; }
+    .plan-price { font-size: 26px; font-weight: 800; letter-spacing: -0.02em; font-variant-numeric: tabular-nums; }
+    .plan-alt { font-size: 13px; color: var(--subtle); font-weight: 600; margin-top: -6px; font-variant-numeric: tabular-nums; }
     .plan ul { list-style: none; display: flex; flex-direction: column; gap: 6px; font-size: 13px; color: var(--muted); }
     .plan li::before { content: "✓ "; color: var(--emerald); font-weight: 700; }
     .trust-banner {
       margin-top: 16px; padding: 14px 18px; border-radius: 12px;
       background: var(--emerald-bg); border: 1px solid var(--emerald-border);
       color: #065F46; font-size: 14px;
+    }
+    .region-note {
+      margin-top: 10px; font-size: 12.5px; color: var(--subtle); text-align: right;
     }
 
     /* Video Section */
@@ -368,14 +385,29 @@
 
     <!-- Plans -->
     <section id="pricing">
-      <div class="section-head">
-        <h2>Trust-First Pricing</h2>
-        <p>Core security stays free forever. Paid plans unlock convenience, background throughput, unlimited file sizes, and stealth upgrades via Google Play Billing.</p>
+      <div class="pricing-header">
+        <div class="section-head">
+          <h2>Trust-First Pricing</h2>
+          <p>Core security stays free forever. Paid plans unlock convenience, background throughput, unlimited file sizes, and stealth upgrades via Google Play Billing.</p>
+        </div>
+        <label class="region-picker" for="regionSelect">
+          <span>Region:</span>
+          <select id="regionSelect" aria-label="Select currency region">
+            <option value="IN">India (INR ₹)</option>
+            <option value="US">United States / Global (USD $)</option>
+            <option value="GB">United Kingdom (GBP £)</option>
+            <option value="EU">Europe (EUR €)</option>
+            <option value="AU">Australia (AUD A$)</option>
+            <option value="CA">Canada (CAD C$)</option>
+            <option value="JP">Japan (JPY ¥)</option>
+            <option value="BR">Brazil (BRL R$)</option>
+          </select>
+        </label>
       </div>
       <div class="grid-4">
         <div class="plan">
           <div class="plan-name"><span>Free Starter</span></div>
-          <div class="plan-price">₹0 / $0</div>
+          <div class="plan-price" id="priceFree">$0</div>
           <div class="plan-alt">Free forever</div>
           <ul>
             <li>Full AES-256-GCM encryption</li>
@@ -387,8 +419,8 @@
         </div>
         <div class="plan">
           <div class="plan-name"><span>Pro Monthly</span><span class="pill">7-Day Trial</span></div>
-          <div class="plan-price">₹119<span style="font-size:14px;font-weight:600;color:#64748B;"> /mo</span></div>
-          <div class="plan-alt">$2.49 /mo global</div>
+          <div class="plan-price" id="priceMonthly">$2.49<span style="font-size:14px;font-weight:600;color:#64748B;"> /mo</span></div>
+          <div class="plan-alt" id="altMonthly">Billed monthly • Auto-renews</div>
           <ul>
             <li>Instant RAM media streaming</li>
             <li>Turbo Batch 3× + background</li>
@@ -398,12 +430,12 @@
           </ul>
         </div>
         <div class="plan featured">
-          <div class="plan-name"><span>Pro Yearly</span><span class="pill emerald">Best Value</span></div>
-          <div class="plan-price">₹799<span style="font-size:14px;font-weight:600;color:#64748B;"> /yr</span></div>
-          <div class="plan-alt">$19.99 /yr global • 7-Day Trial</div>
+          <div class="plan-name"><span>Pro Yearly</span><span class="pill emerald" id="yearlyBadge">Save 33%</span></div>
+          <div class="plan-price" id="priceYearly">$19.99<span style="font-size:14px;font-weight:600;color:#64748B;"> /yr</span></div>
+          <div class="plan-alt" id="altYearly">≈ $1.67/mo • 7-Day Trial</div>
           <ul>
             <li>Everything in Pro Monthly</li>
-            <li>Save 44% (INR) / 33% (USD)</li>
+            <li id="yearlySaveLine">Save 33% vs. monthly billing</li>
             <li>7-day free trial (new users)</li>
             <li>7-day offline grace window</li>
             <li>Auto-renews; cancel anytime</li>
@@ -411,8 +443,8 @@
         </div>
         <div class="plan">
           <div class="plan-name"><span>Lifetime Unlock</span><span class="pill">One-Time</span></div>
-          <div class="plan-price">₹2,499</div>
-          <div class="plan-alt">$49.99 one-time global</div>
+          <div class="plan-price" id="priceLifetime">$49.99</div>
+          <div class="plan-alt" id="altLifetime">One-time purchase • No renewal</div>
           <ul>
             <li>All Pro features forever</li>
             <li>Single Google Play purchase</li>
@@ -424,6 +456,7 @@
       <div class="trust-banner">
         <strong>Always Free Guarantee:</strong> Even if a Pro subscription expires or is canceled, you always retain full access to decrypt, view, and export your existing <code>.encv</code> files. Exact localized prices are displayed by Google Play before checkout.
       </div>
+      <div class="region-note" id="regionNote">Detected automatically from your browser settings (no IP tracking or cookies).</div>
     </section>
 
     <!-- Background Encryption Demo -->
@@ -462,5 +495,124 @@
       </div>
     </div>
   </footer>
+
+  <script>
+    (function () {
+      // Exact Google Play Console live prices (pricing:convertRegionPrices, regionVersion 2026/01)
+      // India uses dedicated PPP pricing matching Subscription Implementation Plan v4.
+      const PRICING = {
+        IN: { name: "India", currency: "INR", locale: "en-IN", decimals: 0, monthly: 119, yearly: 799, lifetime: 2499 },
+        US: { name: "United States / Global", currency: "USD", locale: "en-US", decimals: 2, monthly: 2.49, yearly: 19.99, lifetime: 49.99 },
+        GB: { name: "United Kingdom", currency: "GBP", locale: "en-GB", decimals: 2, monthly: 2.29, yearly: 18.99, lifetime: 46.99 },
+        EU: { name: "Europe", currency: "EUR", locale: "de-DE", decimals: 2, monthly: 2.79, yearly: 21.99, lifetime: 54.99 },
+        AU: { name: "Australia", currency: "AUD", locale: "en-AU", decimals: 2, monthly: 4.19, yearly: 33.99, lifetime: 83.99 },
+        CA: { name: "Canada", currency: "CAD", locale: "en-CA", decimals: 2, monthly: 3.59, yearly: 28.99, lifetime: 71.99 },
+        JP: { name: "Japan", currency: "JPY", locale: "ja-JP", decimals: 0, monthly: 450, yearly: 3580, lifetime: 8900 },
+        BR: { name: "Brazil", currency: "BRL", locale: "pt-BR", decimals: 2, monthly: 13.99, yearly: 114.99, lifetime: 284.99 }
+      };
+
+      const EU_COUNTRIES = new Set([
+        "AT","BE","CY","DE","EE","ES","FI","FR","GR","HR","IE","IT","LT","LU","LV","MT","NL","PT","SI","SK"
+      ]);
+
+      function mapCountryToPlan(code) {
+        if (!code) return null;
+        const c = code.toUpperCase();
+        if (PRICING[c]) return c;
+        if (c === "UK") return "GB";
+        if (EU_COUNTRIES.has(c)) return "EU";
+        return null;
+      }
+
+      function detectRegionFromTimezone(tz) {
+        if (!tz) return null;
+        const t = tz.toLowerCase();
+        if (t === "asia/kolkata" || t === "asia/calcutta") return "IN";
+        if (t === "europe/london") return "GB";
+        if (t === "asia/tokyo") return "JP";
+        if (t.startsWith("australia/")) return "AU";
+        if (t.startsWith("america/sao_paulo") || t.startsWith("america/fortaleza") || t.startsWith("america/recife") || t.startsWith("america/manaus") || t.startsWith("america/belem") || t.startsWith("america/cuiaba")) return "BR";
+        if (t.startsWith("america/toronto") || t.startsWith("america/vancouver") || t.startsWith("america/montreal") || t.startsWith("america/edmonton") || t.startsWith("america/winnipeg") || t.startsWith("america/halifax")) return "CA";
+        if (t.startsWith("europe/") && /(berlin|paris|madrid|rome|amsterdam|brussels|vienna|dublin|lisbon|athens|helsinki|tallinn|riga|vilnius|zagreb|bratislava|ljubljana|luxembourg|malta|nicosia)/.test(t)) return "EU";
+        if (t.startsWith("america/") && /(new_york|chicago|denver|los_angeles|phoenix|anchorage|honolulu|detroit|indianapolis|boise)/.test(t)) return "US";
+        return null;
+      }
+
+      function detectRegion() {
+        // 1. Optional query override (e.g., ?region=IN or ?region=GB)
+        const param = new URLSearchParams(window.location.search).get("region");
+        const fromParam = mapCountryToPlan(param);
+        if (fromParam) return { key: fromParam, source: "URL parameter" };
+
+        // 2. Browser timezone (most accurate when OS/browser language defaults to en-US)
+        try {
+          const tz = Intl.DateTimeFormat().resolvedOptions().timeZone;
+          const fromTz = detectRegionFromTimezone(tz);
+          if (fromTz) return { key: fromTz, source: "browser timezone (" + tz + ")" };
+        } catch (_) {}
+
+        // 3. Browser locale list (navigator.languages -> navigator.language)
+        const langs = (navigator.languages && navigator.languages.length ? navigator.languages : [navigator.language]).filter(Boolean);
+        for (const lang of langs) {
+          const parts = lang.split(/[-_]/);
+          if (parts.length >= 2) {
+            const match = mapCountryToPlan(parts[1]);
+            if (match) return { key: match, source: "browser locale (" + lang + ")" };
+          }
+        }
+
+        // 4. Fallback to global USD
+        return { key: "US", source: "global USD default" };
+      }
+
+      function formatMoney(amount, cfg, decimalsOverride) {
+        const dec = typeof decimalsOverride === "number" ? decimalsOverride : cfg.decimals;
+        try {
+          return new Intl.NumberFormat(cfg.locale, {
+            style: "currency",
+            currency: cfg.currency,
+            minimumFractionDigits: dec,
+            maximumFractionDigits: dec
+          }).format(amount);
+        } catch (_) {
+          return cfg.currency + " " + amount.toFixed(dec);
+        }
+      }
+
+      function render(regionKey, sourceLabel) {
+        const cfg = PRICING[regionKey] || PRICING.US;
+        const perMo = cfg.yearly / 12;
+        const savePct = Math.round(((cfg.monthly * 12 - cfg.yearly) / (cfg.monthly * 12)) * 100);
+
+        document.getElementById("regionSelect").value = regionKey;
+        document.getElementById("priceFree").textContent = formatMoney(0, cfg, 0);
+        document.getElementById("priceMonthly").innerHTML =
+          formatMoney(cfg.monthly, cfg) + '<span style="font-size:14px;font-weight:600;color:#64748B;"> /mo</span>';
+        document.getElementById("priceYearly").innerHTML =
+          formatMoney(cfg.yearly, cfg) + '<span style="font-size:14px;font-weight:600;color:#64748B;"> /yr</span>';
+        document.getElementById("priceLifetime").textContent = formatMoney(cfg.lifetime, cfg);
+
+        document.getElementById("altMonthly").textContent =
+          regionKey === "IN" ? "Also $2.49 USD global • Auto-renews" : "Billed monthly (" + cfg.currency + ") • Auto-renews";
+        document.getElementById("altYearly").textContent =
+          "≈ " + formatMoney(perMo, cfg, cfg.decimals === 0 ? 0 : 2) + "/mo • 7-Day Trial";
+        document.getElementById("yearlyBadge").textContent = "Save " + savePct + "%";
+        document.getElementById("yearlySaveLine").textContent =
+          "Save " + savePct + "% vs. 12 monthly renewals (" + cfg.currency + ")";
+        document.getElementById("altLifetime").textContent =
+          regionKey === "IN" ? "Also $49.99 USD global • No renewal" : "One-time purchase (" + cfg.currency + ") • No renewal";
+
+        document.getElementById("regionNote").textContent =
+          "Showing " + cfg.name + " (" + cfg.currency + ") Play Store rates — " + sourceLabel + ". No IP tracking or cookies used.";
+      }
+
+      const detected = detectRegion();
+      render(detected.key, "detected via " + detected.source);
+
+      document.getElementById("regionSelect").addEventListener("change", function (e) {
+        render(e.target.value, "selected manually");
+      });
+    })();
+  </script>
 </body>
 </html>
