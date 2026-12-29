@@ -227,8 +227,9 @@ Zero-Trace Vault follows a **Trust-First Freemium** model — core **AES-256-GCM
 - **Library:** `com.android.billingclient:billing-ktx:9.2.1` (exceeds Play's Billing 8.0+ gate) with `enableAutoServiceReconnection()`, live localized pricing/trial checks, and `!purchase.isSuspended` renewal checks.
 - **Offline Fallback Cache:** Hardware-backed **Android Keystore AES-256-GCM + Jetpack DataStore** (7-day offline grace window — replaces deprecated `androidx.security:security-crypto` / `EncryptedSharedPreferences`).
 - **Parent Subscription ID:** `vault_pro_subscription`
-  - **Base Plan 1:** `monthly-plan` (`P1M`, recommended `₹119/month` / `$2.49/month`, optional 7-day free trial offer)
-  - **Base Plan 2:** `yearly-plan` (`P1Y`, recommended `₹799/year` / `$19.99/year`, optional 7-day free trial offer)
+  - **Base Plan 1:** `monthly-plan` (`P1M`, `₹119/month` India / `$2.49/month` US + global auto-convert, `trial-7d-monthly` 7-day free trial)
+  - **Base Plan 2:** `yearly-plan` (`P1Y`, `₹799/year` India / `$19.99/year` US + global auto-convert, `trial-7d-yearly` 7-day free trial)
+- **One-Time Product ID:** `vault_pro_lifetime` (`buy-lifetime`, `₹2,499` India / `$49.99` US + global auto-convert)
 
 ---
 
@@ -239,6 +240,12 @@ Zero-Trace Vault follows a **Trust-First Freemium** model — core **AES-256-GCM
 - **16 KB ELF page-size alignment:** verified `0x4000` `PT_LOAD` alignment on both `arm64-v8a` and `x86_64` `libvault_gpu_crypto.so`
 - **R8 shrinking & obfuscation enabled** for release builds (`isMinifyEnabled = true`, `isShrinkResources = true`)
 - `android:allowBackup="false"`, `android:usesCleartextTraffic="false"`, no hardcoded credentials or secrets
+
+### Background Encryption Demo (`FOREGROUND_SERVICE_DATA_SYNC`)
+
+- **Video (GitHub viewer):** [play_store/assets/fgs_datasync_demo_walkthrough.mp4](https://github.com/sandeepmaxpayne/ZeroTraceVault/blob/main/play_store/assets/fgs_datasync_demo_walkthrough.mp4)
+- **Direct MP4 download:** https://github.com/sandeepmaxpayne/ZeroTraceVault/raw/main/play_store/assets/fgs_datasync_demo_walkthrough.mp4
+- Shows user-initiated local AES-256-GCM encryption via `EncryptionWorker` (`WorkManager`, channel **Encryption Jobs**, ongoing notification **Zero-Trace Vault Encryption**). *(Note: This is an animated UI walkthrough rendered from the app's assets and `EncryptionWorker` notification; replace with a live device recording before Production review if requested by Play.)*
 
 > **Note:** Cloud adapters (`DriveRangeClient` and `WebDavS3RangeProvider`) are wired for direct client-side HTTPS Range requests with pluggable OAuth2 tokens/endpoints; no relay server or embedded API keys are included.
 
