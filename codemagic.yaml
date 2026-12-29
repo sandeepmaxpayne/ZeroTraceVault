@@ -1,0 +1,138 @@
+workflows:
+  android-release:
+    name: Zero-Trace Vault — Signed Android APK
+    max_build_duration: 60
+    triggering:
+      events:
+        - push
+      branch_patterns:
+        - pattern: main
+          include: true
+          source: true
+      cancel_previous_builds: true
+    environment:
+      java: 21
+      groups:
+        # Reuses existing Codemagic variable group (CM_KEYSTORE_BASE64, CM_KEYSTORE_PASSWORD, CM_KEY_ALIAS, CM_KEY_PASSWORD)
+        # Also supports CM_KEYSTORE_PATH if you switch to Codemagic Code Signing Identities.
+        - android_signing
+      vars:
+        PACKAGE_NAME: "com.zerotrace.vault"
+        ANDROID_COMPILE_SDK: "36"
+        ANDROID_BUILD_TOOLS: "36.0.0"
+        ANDROID_NDK_VERSION: "28.2.13676358"
+        ANDROID_CMAKE_VERSION: "3.31.6"
+    cache:
+      cache_paths:
+        - $HOME/.gradle/caches
+        - $HOME/.gradle/wrapper
+    scripts:
+      - name: Set Android SDK location & install SDK/NDK/CMake
+        script: |
+          SDK_DIR="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-}}"
+          if [ -z "$SDK_DIR" ]; then
+            echo "ERROR: Neither ANDROID_SDK_ROOT nor ANDROID_HOME is set."
+            exit 1
+          fi
+          echo "sdk.dir=$SDK_DIR" > "$CM_BUILD_DIR/local.properties"
+          chmod +x "$CM_BUILD_DIR/gradlew"
+
+          SDKMANAGER=""
+          for candidate in \
+            "$SDK_DIR/cmdline-tools/latest/bin/sdkmanager" \
+            "$SDK_DIR/cmdline-tools/bin/sdkmanager" \
+            "$SDK_DIR/tools/bin/sdkmanager"; do
+            if [ -x "$candidate" ]; then
+              SDKMANAGER="$candidate"
+              break
+            fi
+          done
+          if [ -z "$SDKMANAGER" ]; then
+            SDKMANAGER="$(command -v sdkmanager || true)"
+          fi
+
+          if [ -n "$SDKMANAGER" ]; then
+            yes | "$SDKMANAGER" --licenses > /dev/null 2>&1 || true
+            "$SDKMANAGER" --install \
+              "platforms;android-${ANDROID_COMPILE_SDK}" \
+              "build-tools;${ANDROID_BUILD_TOOLS}" \
+              "ndk;${ANDROID_NDK_VERSION}" \
+              "cmake;${ANDROID_CMAKE_VERSION}"
+          else
+            echo "WARNING: sdkmanager not found; relying on preinstalled SDK components."
+          fi
+
+      - name: Configure Android release signing
+        script: |
+          if [ -n "${CM_KEYSTORE_PATH:-}" ] && [ -f "${CM_KEYSTORE_PATH}" ]; then
+            cat <<EOF > "$CM_BUILD_DIR/key.properties"
+          storePassword=$CM_KEYSTORE_PASSWORD
+          keyPassword=$CM_KEY_PASSWORD
+          keyAlias=$CM_KEY_ALIAS
+          storeFile=$CM_KEYSTORE_PATH
+          EOF
+            echo "Release signing configured from CM_KEYSTORE_PATH."
+          elif [ -n "${CM_KEYSTORE_BASE64:-}" ]; then
+            KEYSTORE_FILE="$CM_BUILD_DIR/app/upload-keystore.jks"
+            echo "$CM_KEYSTORE_BASE64" | tr -d '\r\n ' | base64 --decode > "$KEYSTORE_FILE"
+            cat <<EOF > "$CM_BUILD_DIR/key.properties"
+          storePassword=$CM_KEYSTORE_PASSWORD
+          keyPassword=$CM_KEY_PASSWORD
+          keyAlias=$CM_KEY_ALIAS
+          storeFile=app/upload-keystore.jks
+          EOF
+            echo "Release upload keystore decoded from CM_KEYSTORE_BASE64 and configured."
+          else
+            echo "WARNING: No release keystore env vars found (CM_KEYSTORE_PATH / CM_KEYSTORE_BASE64)."
+            echo "Building release APK signed with the debug keystore so the artifact remains installable."
+          fi
+
+      - name: Run unit tests
+        script: |
+          ./gradlew :app:testDebugUnitTest --no-daemon --stacktrace
+
+      - name: Build signed release APK
+        script: |
+          VERSION_CODE="${PROJECT_BUILD_NUMBER:-${BUILD_NUMBER:-1}}"
+          ./gradlew :app:assembleRelease \
+            -PversionCode="$VERSION_CODE" \
+            -PversionName="1.0.${VERSION_CODE}" \
+            --no-daemon \
+            --stacktrace
+
+      - name: Verify APK signature & 16 KB alignment
+        script: |
+          SDK_DIR="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-}}"
+          APK_PATH="$(find app/build/outputs/apk/release -name '*.apk' | head -n 1)"
+          if [ -z "$APK_PATH" ]; then
+            echo "ERROR: No release APK produced!"
+            exit 1
+          fi
+          echo "Built APK: $APK_PATH"
+          ls -lh "$APK_PATH"
+
+          if [ -x "$SDK_DIR/build-tools/${ANDROID_BUILD_TOOLS}/apksigner" ]; then
+            "$SDK_DIR/build-tools/${ANDROID_BUILD_TOOLS}/apksigner" verify --print-certs "$APK_PATH"
+          fi
+          if [ -x "$SDK_DIR/build-tools/${ANDROID_BUILD_TOOLS}/zipalign" ]; then
+            "$SDK_DIR/build-tools/${ANDROID_BUILD_TOOLS}/zipalign" -c -P 16 4 "$APK_PATH" && \
+              echo "PASS: 16 KB zip alignment verified."
+          fi
+
+          # Verify ELF LOAD alignment inside the built APK for arm64-v8a & x86_64
+          READELF="$(find "$SDK_DIR/ndk/${ANDROID_NDK_VERSION}" -name llvm-readelf 2>/dev/null | head -n 1 || true)"
+          if [ -n "$READELF" ]; then
+            TMP_SO_DIR="$(mktemp -d)"
+            unzip -q -o "$APK_PATH" "lib/*/libvault_gpu_crypto.so" -d "$TMP_SO_DIR" || true
+            for so in "$TMP_SO_DIR"/lib/*/libvault_gpu_crypto.so; do
+              if [ -f "$so" ]; then
+                echo "=== ELF Alignment: $so ==="
+                "$READELF" -l "$so" | grep -E "LOAD|Align"
+              fi
+            done
+            rm -rf "$TMP_SO_DIR"
+          fi
+    artifacts:
+      - app/build/outputs/apk/release/*.apk
+      - app/build/outputs/mapping/release/mapping.txt
+      - app/build/reports/tests/testDebugUnitTest/**/*

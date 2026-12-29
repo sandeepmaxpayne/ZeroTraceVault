@@ -10,6 +10,7 @@ app/.cxx/
 
 # Local configuration & secrets
 local.properties
+key.properties
 *.jks
 *.keystore
 signing.properties

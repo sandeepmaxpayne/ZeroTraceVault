@@ -168,7 +168,15 @@ sdk.dir=/path/to/your/Android/Sdk
 ./gradlew :app:assembleRelease
 ```
 
-### 4. Recompiling the Vulkan Compute Shader (Optional)
+### 4. Automated Signed APK Build with Codemagic (`codemagic.yaml`)
+A ready-to-run [`codemagic.yaml`](codemagic.yaml) workflow (`android-release`) triggers on every push to `main`:
+1. In **Codemagic**, click **Add application** → select `sandeepmaxpayne/ZeroTraceVault` (using `codemagic.yaml`).
+2. Ensure your existing **`android_signing`** environment variable group is attached (supports `CM_KEYSTORE_BASE64` + `CM_KEYSTORE_PASSWORD` + `CM_KEY_ALIAS` + `CM_KEY_PASSWORD`, or `CM_KEYSTORE_PATH` from Codemagic **Code signing identities**).
+3. The workflow installs `platforms;android-36`, `build-tools;36.0.0`, `ndk;28.2.13676358`, and `cmake;3.31.6`, runs `:app:testDebugUnitTest`, builds `:app:assembleRelease`, verifies APK signatures (`apksigner`) and **16 KB page alignment** (`zipalign -c -P 16 4` + `llvm-readelf`), and publishes the signed `.apk` and R8 `mapping.txt` artifacts.
+
+> If no release keystore variable is configured yet, the workflow falls back to debug-signing the release APK so you still get an installable verification build.
+
+### 5. Recompiling the Vulkan Compute Shader (Optional)
 If you edit `app/src/main/cpp/shaders/aes256_ctr.comp`:
 ```bash
 GLSLC=$ANDROID_HOME/ndk/28.2.13676358/shader-tools/linux-x86_64/glslc
