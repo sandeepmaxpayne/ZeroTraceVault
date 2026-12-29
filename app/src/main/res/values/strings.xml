@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Zero-Trace Vault</string>
+    <string name="calculator_app_name">Calculator</string>
+    <string name="encrypt_notification_channel">Encryption Jobs</string>
+    <string name="encrypt_notification_desc">Shows live progress for encrypted file and folder jobs</string>
+</resources>

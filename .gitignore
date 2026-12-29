@@ -1,0 +1,31 @@
+# Gradle & build outputs
+.gradle/
+build/
+app/build/
+app/.cxx/
+*.apk
+*.aab
+*.ap_
+*.dex
+
+# Local configuration & secrets
+local.properties
+*.jks
+*.keystore
+signing.properties
+google-services.json
+
+# IDE files
+.idea/
+*.iml
+.vscode/
+.DS_Store
+
+# NDK / native scratch outputs
+obj/
+captures/
+.externalNativeBuild/
+.cxx/
+
+# Logs
+*.log

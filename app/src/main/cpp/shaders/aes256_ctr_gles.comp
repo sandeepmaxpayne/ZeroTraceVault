@@ -1,0 +1,143 @@
+#version 310 es
+
+// Parallel AES-256-CTR compute shader for OpenGL ES 3.1+ fallback
+// Exact FIPS 197 / NIST SP 800-38D compatible block cipher XOR.
+
+layout(local_size_x = 128, local_size_y = 1, local_size_z = 1) in;
+
+layout(std430, binding = 0) buffer DataBuffer {
+    uint words[];
+} dataBuf;
+
+layout(std430, binding = 1) readonly buffer RoundKeysBuffer {
+    uint rk[60];
+} keyBuf;
+
+layout(std430, binding = 2) readonly buffer SBoxBuffer {
+    uint sbox[256];
+} sboxBuf;
+
+layout(std430, binding = 3) readonly buffer ParamsBuffer {
+    uint nonce0;
+    uint nonce1;
+    uint nonce2;
+    uint startCounter;
+    uint numBlocks;
+} pc;
+
+shared uint s_sbox[256];
+
+uint subByte(uint b) {
+    return s_sbox[b & 0xFFu];
+}
+
+uint xtime(uint a) {
+    uint m = a & 0xFFu;
+    uint r = m << 1;
+    if ((m & 0x80u) != 0u) {
+        r ^= 0x1Bu;
+    }
+    return r & 0xFFu;
+}
+
+uint mixColumn(uint col) {
+    uint a0 = (col >> 24) & 0xFFu;
+    uint a1 = (col >> 16) & 0xFFu;
+    uint a2 = (col >> 8) & 0xFFu;
+    uint a3 = col & 0xFFu;
+    uint xr = a0 ^ a1 ^ a2 ^ a3;
+    uint r0 = a0 ^ xr ^ xtime(a0 ^ a1);
+    uint r1 = a1 ^ xr ^ xtime(a1 ^ a2);
+    uint r2 = a2 ^ xr ^ xtime(a2 ^ a3);
+    uint r3 = a3 ^ xr ^ xtime(a3 ^ a0);
+    return (r0 << 24) | (r1 << 16) | (r2 << 8) | r3;
+}
+
+uint bswap32(uint v) {
+    return ((v & 0x000000FFu) << 24) |
+           ((v & 0x0000FF00u) << 8)  |
+           ((v & 0x00FF0000u) >> 8)  |
+           ((v & 0xFF000000u) >> 24);
+}
+
+void main() {
+    uint lid = gl_LocalInvocationID.x;
+    s_sbox[lid] = sboxBuf.sbox[lid];
+    s_sbox[lid + 128u] = sboxBuf.sbox[lid + 128u];
+    barrier();
+
+    uint blockIdx = gl_GlobalInvocationID.x;
+    if (blockIdx >= pc.numBlocks) {
+        return;
+    }
+
+    uint counter = pc.startCounter + blockIdx;
+    uint c0 = pc.nonce0 ^ keyBuf.rk[0];
+    uint c1 = pc.nonce1 ^ keyBuf.rk[1];
+    uint c2 = pc.nonce2 ^ keyBuf.rk[2];
+    uint c3 = counter ^ keyBuf.rk[3];
+
+    for (int round = 1; round <= 13; round++) {
+        uint b00 = subByte(c0 >> 24);
+        uint b10 = subByte(c0 >> 16);
+        uint b20 = subByte(c0 >> 8);
+        uint b30 = subByte(c0);
+
+        uint b01 = subByte(c1 >> 24);
+        uint b11 = subByte(c1 >> 16);
+        uint b21 = subByte(c1 >> 8);
+        uint b31 = subByte(c1);
+
+        uint b02 = subByte(c2 >> 24);
+        uint b12 = subByte(c2 >> 16);
+        uint b22 = subByte(c2 >> 8);
+        uint b32 = subByte(c2);
+
+        uint b03 = subByte(c3 >> 24);
+        uint b13 = subByte(c3 >> 16);
+        uint b23 = subByte(c3 >> 8);
+        uint b33 = subByte(c3);
+
+        uint s0 = (b00 << 24) | (b11 << 16) | (b22 << 8) | b33;
+        uint s1 = (b01 << 24) | (b12 << 16) | (b23 << 8) | b30;
+        uint s2 = (b02 << 24) | (b13 << 16) | (b20 << 8) | b31;
+        uint s3 = (b03 << 24) | (b10 << 16) | (b21 << 8) | b32;
+
+        int k = round * 4;
+        c0 = mixColumn(s0) ^ keyBuf.rk[k];
+        c1 = mixColumn(s1) ^ keyBuf.rk[k + 1];
+        c2 = mixColumn(s2) ^ keyBuf.rk[k + 2];
+        c3 = mixColumn(s3) ^ keyBuf.rk[k + 3];
+    }
+
+    uint f00 = subByte(c0 >> 24);
+    uint f10 = subByte(c0 >> 16);
+    uint f20 = subByte(c0 >> 8);
+    uint f30 = subByte(c0);
+
+    uint f01 = subByte(c1 >> 24);
+    uint f11 = subByte(c1 >> 16);
+    uint f21 = subByte(c1 >> 8);
+    uint f31 = subByte(c1);
+
+    uint f02 = subByte(c2 >> 24);
+    uint f12 = subByte(c2 >> 16);
+    uint f22 = subByte(c2 >> 8);
+    uint f32 = subByte(c2);
+
+    uint f03 = subByte(c3 >> 24);
+    uint f13 = subByte(c3 >> 16);
+    uint f23 = subByte(c3 >> 8);
+    uint f33 = subByte(c3);
+
+    uint k0 = ((f00 << 24) | (f11 << 16) | (f22 << 8) | f33) ^ keyBuf.rk[56];
+    uint k1 = ((f01 << 24) | (f12 << 16) | (f23 << 8) | f30) ^ keyBuf.rk[57];
+    uint k2 = ((f02 << 24) | (f13 << 16) | (f20 << 8) | f31) ^ keyBuf.rk[58];
+    uint k3 = ((f03 << 24) | (f10 << 16) | (f21 << 8) | f32) ^ keyBuf.rk[59];
+
+    uint base = blockIdx * 4u;
+    dataBuf.words[base]      ^= bswap32(k0);
+    dataBuf.words[base + 1u] ^= bswap32(k1);
+    dataBuf.words[base + 2u] ^= bswap32(k2);
+    dataBuf.words[base + 3u] ^= bswap32(k3);
+}
