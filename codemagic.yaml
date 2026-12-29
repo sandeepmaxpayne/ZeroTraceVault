@@ -18,8 +18,8 @@ workflows:
         - android_signing
       vars:
         PACKAGE_NAME: "com.zerotrace.vault"
-        ANDROID_COMPILE_SDK: "36"
-        ANDROID_BUILD_TOOLS: "36.0.0"
+        ANDROID_COMPILE_SDK: "37.2"
+        ANDROID_BUILD_TOOLS: "37.0.0"
         ANDROID_NDK_VERSION: "28.2.13676358"
         ANDROID_CMAKE_VERSION: "3.31.6"
     cache:
@@ -55,6 +55,7 @@ workflows:
             yes | "$SDKMANAGER" --licenses > /dev/null 2>&1 || true
             "$SDKMANAGER" --install \
               "platforms;android-${ANDROID_COMPILE_SDK}" \
+              "build-tools;36.0.0" \
               "build-tools;${ANDROID_BUILD_TOOLS}" \
               "ndk;${ANDROID_NDK_VERSION}" \
               "cmake;${ANDROID_CMAKE_VERSION}"

@@ -66,7 +66,7 @@ Zero-Trace Vault uses **modern, authenticated, zero-knowledge cryptography** acr
 
 | Component | Version | Purpose |
 |---|---|---|
-| Android Gradle Plugin | `9.5.3` | Built-in Kotlin enabled, `compileSdk` / `targetSdk` 36 |
+| Android Gradle Plugin | `9.5.3` | Built-in Kotlin enabled, `compileSdk` `37.2`, `targetSdk` `36` |
 | Gradle Wrapper | `9.6.0` | Matches AGP 9.5.3 minimum/default |
 | Kotlin (AGP built-in) | `2.2.10` | Compose Compiler plugin `2.2.10` |
 | Jetpack Compose BOM | `2026.12.00` | Material 3 dual-mode Light/Dark UI |
@@ -172,7 +172,7 @@ sdk.dir=/path/to/your/Android/Sdk
 A ready-to-run [`codemagic.yaml`](codemagic.yaml) workflow (`android-release`) triggers on every push to `main`:
 1. In **Codemagic**, click **Add application** → select `sandeepmaxpayne/ZeroTraceVault` (using `codemagic.yaml`).
 2. Ensure your existing **`android_signing`** environment variable group is attached (supports `CM_KEYSTORE_BASE64` + `CM_KEYSTORE_PASSWORD` + `CM_KEY_ALIAS` + `CM_KEY_PASSWORD`, or `CM_KEYSTORE_PATH` from Codemagic **Code signing identities**).
-3. The workflow installs `platforms;android-36`, `build-tools;36.0.0`, `ndk;28.2.13676358`, and `cmake;3.31.6`, runs `:app:testDebugUnitTest`, builds `:app:assembleRelease`, verifies APK signatures (`apksigner`) and **16 KB page alignment** (`zipalign -c -P 16 4` + `llvm-readelf`), and publishes the signed `.apk` and R8 `mapping.txt` artifacts.
+3. The workflow installs `platforms;android-37.2`, `build-tools;36.0.0` / `37.0.0`, `ndk;28.2.13676358`, and `cmake;3.31.6`, runs `:app:testDebugUnitTest`, builds `:app:assembleRelease`, verifies APK signatures (`apksigner`) and **16 KB page alignment** (`zipalign -c -P 16 4` + `llvm-readelf`), and publishes the signed `.apk` and R8 `mapping.txt` artifacts.
 
 > If no release keystore variable is configured yet, the workflow falls back to debug-signing the release APK so you still get an installable verification build.
 
@@ -209,7 +209,7 @@ Then regenerate `app/src/main/cpp/aes256_ctr_spv.h` as a `uint32_t` little-endia
 
 ## Google Play Compliance Highlights
 
-- `targetSdk = 36`, `compileSdk = 36`, `minSdk = 26`
+- `targetSdk = 36`, `compileSdk = 37.2`, `minSdk = 26`
 - **Zero restricted permissions:** uses SAF + `MediaStore` instead of `READ_MEDIA_*` / `MANAGE_EXTERNAL_STORAGE`
 - **16 KB ELF page-size alignment:** verified `0x4000` `PT_LOAD` alignment on both `arm64-v8a` and `x86_64` `libvault_gpu_crypto.so`
 - **R8 shrinking & obfuscation enabled** for release builds (`isMinifyEnabled = true`, `isShrinkResources = true`)
