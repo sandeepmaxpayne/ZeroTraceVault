@@ -54,11 +54,13 @@ class LocalVaultStorageProvider(
 
     suspend fun listDecryptedHeaders(vmk32: ByteArray): List<VaultItemDescriptor> = withContext(Dispatchers.IO) {
         listEncryptedFiles().map { item ->
+            val file = resolveSafeFile(item.id)
+            val hasFooter = com.zerotrace.vault.data.container.EncvKeyFooter.hasFooter(file)
             val parsed = runCatching {
                 val hdrBytes = readByteRange(item.id, 0L, (EncvFormat.HEADER_SIZE - 1).toLong())
                 EncvHeaderParser.parseHeader(hdrBytes, vmk32)
             }.getOrNull()
-            item.copy(header = parsed)
+            item.copy(header = parsed, hasKeyFooter = hasFooter)
         }
     }
 

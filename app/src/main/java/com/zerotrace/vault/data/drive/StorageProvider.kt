@@ -14,7 +14,8 @@ data class VaultItemDescriptor(
     val opaqueFileName: String,
     val encryptedSizeBytes: Long,
     val header: EncvHeader? = null,
-    val absolutePath: String? = null
+    val absolutePath: String? = null,
+    val hasKeyFooter: Boolean = false
 )
 
 /**

@@ -1,11 +1,14 @@
 package com.zerotrace.vault
 
 import com.zerotrace.vault.core.crypto.AesGcmGpuEngine
+import com.zerotrace.vault.core.crypto.Argon2idKdf
 import com.zerotrace.vault.core.crypto.ChunkCipher
 import com.zerotrace.vault.core.crypto.ExifStripper
 import com.zerotrace.vault.core.crypto.RecoveryPhraseGenerator
 import com.zerotrace.vault.data.container.EncvBundleCodec
 import com.zerotrace.vault.data.container.EncvFormat
+import com.zerotrace.vault.data.container.EncvKeyFooter
+import org.json.JSONObject
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -13,6 +16,9 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.io.ByteArrayOutputStream
+import java.io.File
+import java.util.Base64
 import javax.crypto.AEADBadTagException
 
 class EncvContainerTest {
@@ -115,5 +121,137 @@ class EncvContainerTest {
 
         val actual = AesGcmGpuEngine.cpuEncryptGcm(key, iv, aad, pt)
         assertArrayEquals(expectedCt + expectedTag, actual)
+    }
+
+    @Test
+    fun keyFooterSanitizesSensitiveDeviceAndDecoyFields() {
+        val fullVaultJson = JSONObject().apply {
+            put("version", 2)
+            put("kdfAlg", Argon2idKdf.Algorithm.PBKDF2_SHA256_FALLBACK.tag)
+            put("pwSalt", "cHdTYWx0")
+            put("pwIv", "cHdJdg==")
+            put("pwWrappedVmk", "cHdXcmFwcGVk")
+            put("recSalt", "cmVjU2FsdA==")
+            put("recIv", "cmVjSXY=")
+            put("recWrappedVmk", "cmVjV3JhcHBlZA==")
+            put("bioWrappedVmk", "c2VjcmV0Qmlv")
+            put("bioIv", "YmlvSXY=")
+            put("decoySalt", "ZGVjb3lTYWx0")
+            put("decoyIv", "ZGVjb3lJdg==")
+            put("decoyWrappedVmk", "ZGVjb3lXcmFwcGVk")
+            put("failedAttempts", 4)
+        }
+
+        val portableBytes = EncvKeyFooter.buildPortableKeyJson(fullVaultJson)
+        val parsed = JSONObject(String(portableBytes, Charsets.UTF_8))
+
+        assertTrue(parsed.has("pwWrappedVmk"))
+        assertTrue(parsed.has("recWrappedVmk"))
+        assertFalse(parsed.has("bioWrappedVmk"))
+        assertFalse(parsed.has("bioIv"))
+        assertFalse(parsed.has("decoySalt"))
+        assertFalse(parsed.has("decoyIv"))
+        assertFalse(parsed.has("decoyWrappedVmk"))
+        assertFalse(parsed.has("failedAttempts"))
+    }
+
+    @Test
+    fun keyFooterBinaryTrailerRoundTripAndCorruptionRejection() {
+        val sampleJson = """{"version":2,"kdfAlg":"pbkdf2-sha256-310k","pwSalt":"aa","pwIv":"bb","pwWrappedVmk":"cc"}"""
+            .toByteArray(Charsets.UTF_8)
+        val fakeBody = ByteArray(1024) { (it and 0xFF).toByte() }
+        val stream = ByteArrayOutputStream()
+        stream.write(fakeBody)
+        EncvKeyFooter.writeFooter(stream, sampleJson)
+        val combined = stream.toByteArray()
+
+        assertArrayEquals(sampleJson, EncvKeyFooter.readFooterJsonFromBytes(combined))
+
+        val tmp = File.createTempFile("ztv_footer_test", ".encv")
+        try {
+            tmp.writeBytes(combined)
+            assertTrue(EncvKeyFooter.hasFooter(tmp))
+            assertArrayEquals(sampleJson, EncvKeyFooter.readFooterJson(tmp))
+
+            // Truncated or corrupted magic must be rejected cleanly
+            tmp.writeBytes(fakeBody)
+            assertFalse(EncvKeyFooter.hasFooter(tmp))
+            assertNull(EncvKeyFooter.readFooterJson(tmp))
+
+            val corrupted = combined.copyOf()
+            corrupted[corrupted.size - 1] = '9'.code.toByte()
+            tmp.writeBytes(corrupted)
+            assertFalse(EncvKeyFooter.hasFooter(tmp))
+            assertNull(EncvKeyFooter.readFooterJson(tmp))
+        } finally {
+            tmp.delete()
+        }
+    }
+
+    @Test
+    fun selfContainedFooterUnwrapsVmkAndDecryptsAcrossInstalls() {
+        val enc = Base64.getEncoder()
+        val vault1Vmk = ByteArray(32) { (it * 5 + 3).toByte() }
+        val pw = "OldVaultPass!2026"
+        val pwSalt = ByteArray(32) { (it + 1).toByte() }
+        val pwIv = ByteArray(12) { (it + 17).toByte() }
+        val recoveryWords = RecoveryPhraseGenerator.generate12Words()
+        val recChars = RecoveryPhraseGenerator.phraseToChars(recoveryWords)
+        val recSalt = ByteArray(32) { (it + 33).toByte() }
+        val recIv = ByteArray(12) { (it + 49).toByte() }
+
+        val pwDerived = Argon2idKdf.derive(pw.toCharArray(), pwSalt)
+        val recDerived = Argon2idKdf.derive(recChars, recSalt)
+        val pwWrapped = AesGcmGpuEngine.cpuEncryptGcm(
+            pwDerived.key, pwIv, "VMK_PW_PRIMARY".toByteArray(Charsets.UTF_8), vault1Vmk
+        )
+        val recWrapped = AesGcmGpuEngine.cpuEncryptGcm(
+            recDerived.key, recIv, "VMK_RECOVERY_PRIMARY".toByteArray(Charsets.UTF_8), vault1Vmk
+        )
+
+        val fullJson = JSONObject().apply {
+            put("version", 2)
+            put("kdfAlg", pwDerived.algorithm.tag)
+            put("pwSalt", enc.encodeToString(pwSalt))
+            put("pwIv", enc.encodeToString(pwIv))
+            put("pwWrappedVmk", enc.encodeToString(pwWrapped))
+            put("recSalt", enc.encodeToString(recSalt))
+            put("recIv", enc.encodeToString(recIv))
+            put("recWrappedVmk", enc.encodeToString(recWrapped))
+        }
+
+        // Encrypt payload chunk under Vault 1 VMK and append portable ECKEYF01 footer
+        val fileSalt = ByteArray(32) { (it * 9 + 2).toByte() }
+        val nonce = ByteArray(24) { (it + 7).toByte() }
+        val fileKey = ChunkCipher.deriveFileKey(vault1Vmk, fileSalt)
+        val originalPlain = "Cross-install recoverable file bytes!".repeat(32).toByteArray(Charsets.UTF_8)
+        val encryptedChunk = ChunkCipher.encryptChunk(fileKey, nonce, 0L, originalPlain, allowGpu = false).bytes
+
+        val exportedBytes = ByteArrayOutputStream().use { out ->
+            out.write(encryptedChunk)
+            EncvKeyFooter.writeFooter(out, EncvKeyFooter.buildPortableKeyJson(fullJson))
+            out.toByteArray()
+        }
+
+        // Simulate reinstall: unwrap VMK using only the exported file + original password
+        val footerRead = EncvKeyFooter.readFooterJsonFromBytes(exportedBytes)
+        assertNotNull(footerRead)
+        val recoveredByPw = EncvKeyFooter.unwrapVmkFromFooter(footerRead!!, pw.toCharArray())
+        assertNotNull(recoveredByPw)
+        assertArrayEquals(vault1Vmk, recoveredByPw)
+
+        // Also unwrap using the 12-word recovery phrase with mixed case & extra spaces
+        val noisyPhrase = recoveryWords.joinToString("  ").uppercase()
+        val recoveredByPhrase = EncvKeyFooter.unwrapVmkFromFooter(footerRead, noisyPhrase.toCharArray())
+        assertNotNull(recoveredByPhrase)
+        assertArrayEquals(vault1Vmk, recoveredByPhrase)
+
+        // Wrong password must fail cleanly
+        assertNull(EncvKeyFooter.unwrapVmkFromFooter(footerRead, "WrongPassword123".toCharArray()))
+
+        // Decrypt the chunk using the recovered VMK
+        val recoveredFileKey = ChunkCipher.deriveFileKey(recoveredByPw!!, fileSalt)
+        val decrypted = ChunkCipher.decryptChunk(recoveredFileKey, nonce, 0L, encryptedChunk, allowGpu = false).bytes
+        assertArrayEquals(originalPlain, decrypted)
     }
 }

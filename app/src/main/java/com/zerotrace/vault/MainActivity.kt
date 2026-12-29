@@ -292,11 +292,13 @@ private fun ZeroTraceVaultRoot(
             if (activeTab == 0) {
                 CompactEncryptScreen(
                     settings = settings,
+                    keyManager = keyManager,
                     onEncryptionCompleted = { galleryRefresh++ }
                 )
             } else {
                 EncryptedCloudGalleryScreen(
                     refreshToken = galleryRefresh,
+                    keyManager = keyManager,
                     onPlayMedia = { item -> playingItem = item }
                 )
             }

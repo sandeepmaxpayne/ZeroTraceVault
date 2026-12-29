@@ -26,6 +26,7 @@ import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.CloudOff
 import androidx.compose.material.icons.rounded.DeleteOutline
@@ -35,9 +36,13 @@ import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.FolderZip
 import androidx.compose.material.icons.rounded.GridView
 import androidx.compose.material.icons.rounded.InsertDriveFile
+import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.PlayCircle
+import androidx.compose.material.icons.rounded.UploadFile
 import androidx.compose.material.icons.rounded.ViewAgenda
+import androidx.compose.material.icons.rounded.Visibility
+import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
@@ -48,9 +53,11 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -67,15 +74,24 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.documentfile.provider.DocumentFile
+import com.zerotrace.vault.core.crypto.VaultKeyManager
 import com.zerotrace.vault.core.security.RamZeroizer
 import com.zerotrace.vault.core.security.VaultSessionManager
 import com.zerotrace.vault.data.container.ContainerMode
 import com.zerotrace.vault.data.container.EncvBundleCodec
+import com.zerotrace.vault.data.container.EncvChunkEncryptor
 import com.zerotrace.vault.data.container.EncvExtractor
+import com.zerotrace.vault.data.container.EncvFormat
+import com.zerotrace.vault.data.container.EncvHeader
+import com.zerotrace.vault.data.container.EncvHeaderParser
+import com.zerotrace.vault.data.container.EncvKeyFooter
 import com.zerotrace.vault.data.drive.LocalVaultStorageProvider
 import com.zerotrace.vault.data.drive.StorageSourceType
 import com.zerotrace.vault.data.drive.VaultItemDescriptor
@@ -93,11 +109,13 @@ import java.util.Locale
  * Screen 2 from Blueprint v4 (Section 8C):
  * Encrypted Cloud & Local Vault Gallery with storage chips (Local | Google Drive | WebDAV/S3),
  * RAM-only thumbnails, Privacy Blur, folder bundle inspection, single-entry random-access
- * decryption, and instant handoff to ZeroTracePlayerScreen for video/audio.
+ * decryption, self-contained `.encv` (`ECKEYF01`) export/import cross-install unlock,
+ * and instant handoff to ZeroTracePlayerScreen for video/audio.
  */
 @Composable
 fun EncryptedCloudGalleryScreen(
     refreshToken: Int,
+    keyManager: VaultKeyManager,
     onPlayMedia: (VaultItemDescriptor) -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -112,49 +130,100 @@ fun EncryptedCloudGalleryScreen(
     var isLoading by remember { mutableStateOf(false) }
     var statusMessage by remember { mutableStateOf<String?>(null) }
 
-    // Bundle folder dialog state
+    // Bundle folder dialog state (owns optional foreignVmk unwrapped from ECKEYF01 footer)
     var openBundleItem by remember { mutableStateOf<VaultItemDescriptor?>(null) }
     var openBundleManifest by remember { mutableStateOf<EncvBundleCodec.BundleManifest?>(null) }
+    var openBundleForeignVmk by remember { mutableStateOf<ByteArray?>(null) }
 
-    // Pending SAF extraction target
-    var pendingSingleExtract by remember { mutableStateOf<Pair<VaultItemDescriptor, EncvBundleCodec.BundleEntry?>?>(null) }
-    var pendingFolderExtract by remember { mutableStateOf<Pair<VaultItemDescriptor, EncvBundleCodec.BundleManifest>?>(null) }
+    // Pending SAF extraction target (3rd element = optional owned foreignVmk)
+    var pendingSingleExtract by remember {
+        mutableStateOf<Triple<VaultItemDescriptor, EncvBundleCodec.BundleEntry?, ByteArray?>?>(null)
+    }
+    var pendingFolderExtract by remember {
+        mutableStateOf<Triple<VaultItemDescriptor, EncvBundleCodec.BundleManifest, ByteArray?>?>(null)
+    }
+
+    // Pending self-contained .encv export target
+    var pendingExportEncv by remember { mutableStateOf<VaultItemDescriptor?>(null) }
+
+    // Unlock self-contained .encv dialog state
+    var unlockTargetItem by remember { mutableStateOf<VaultItemDescriptor?>(null) }
+    var unlockCredential by remember { mutableStateOf("") }
+    var unlockCredentialVisible by remember { mutableStateOf(false) }
+    var unlockInProgress by remember { mutableStateOf(false) }
+    var unlockError by remember { mutableStateOf<String?>(null) }
+
+    // Unlocked single-file foreign session waiting for user confirmation to save
+    var unlockedForeignSession by remember {
+        mutableStateOf<Triple<VaultItemDescriptor, ByteArray, EncvHeader>?>(null)
+    }
 
     // Delete confirm dialog
     var itemToDelete by remember { mutableStateOf<VaultItemDescriptor?>(null) }
 
     val localStore = remember(isDecoy) { LocalVaultStorageProvider(context, isDecoy) }
 
-    suspend fun reload() {
+    fun zeroForeignSession() {
+        unlockedForeignSession?.let { RamZeroizer.zero(it.second) }
+        unlockedForeignSession = null
+    }
+
+    fun closeBundleDialog(zeroForeignVmk: Boolean) {
+        if (zeroForeignVmk) {
+            openBundleForeignVmk?.let { RamZeroizer.zero(it) }
+        }
+        openBundleItem = null
+        openBundleManifest = null
+        openBundleForeignVmk = null
+    }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            openBundleForeignVmk?.let { RamZeroizer.zero(it) }
+            unlockedForeignSession?.let { RamZeroizer.zero(it.second) }
+            pendingSingleExtract?.third?.let { RamZeroizer.zero(it) }
+            pendingFolderExtract?.third?.let { RamZeroizer.zero(it) }
+        }
+    }
+
+    suspend fun reload(): List<VaultItemDescriptor> {
         if (selectedSource != StorageSourceType.LOCAL_VAULT) {
             items = emptyList()
-            return
+            return emptyList()
         }
         isLoading = true
         val vmk = VaultSessionManager.borrowVmkCopy()
+        var loaded: List<VaultItemDescriptor> = items
         if (vmk != null) {
-            items = try {
+            loaded = try {
                 localStore.listDecryptedHeaders(vmk)
             } finally {
                 RamZeroizer.zero(vmk)
             }
+            items = loaded
         }
         isLoading = false
+        return loaded
     }
 
     LaunchedEffect(selectedSource, refreshToken, isDecoy) {
         reload()
     }
 
-    // SAF CreateDocument for single file decryption
+    // SAF CreateDocument for single file decryption (supports active session VMK or owned foreignVmk)
     val saveSingleLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument("*/*")
     ) { destUri: Uri? ->
         val pending = pendingSingleExtract
         pendingSingleExtract = null
-        if (destUri == null || pending == null) return@rememberLauncherForActivityResult
-        val (item, bundleEntry) = pending
-        val vmk = VaultSessionManager.borrowVmkCopy() ?: return@rememberLauncherForActivityResult
+        if (pending == null) return@rememberLauncherForActivityResult
+        val (item, bundleEntry, foreignVmk) = pending
+        if (destUri == null) {
+            foreignVmk?.let { RamZeroizer.zero(it) }
+            return@rememberLauncherForActivityResult
+        }
+        val vmk = foreignVmk ?: VaultSessionManager.borrowVmkCopy()
+            ?: return@rememberLauncherForActivityResult
         val header = item.header ?: run { RamZeroizer.zero(vmk); return@rememberLauncherForActivityResult }
         scope.launch {
             statusMessage = "Decrypting…"
@@ -179,15 +248,20 @@ fun EncryptedCloudGalleryScreen(
         }
     }
 
-    // SAF OpenDocumentTree for extracting entire folder bundle
+    // SAF OpenDocumentTree for extracting entire folder bundle (supports active or owned foreignVmk)
     val saveFolderLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocumentTree()
     ) { treeUri: Uri? ->
         val pending = pendingFolderExtract
         pendingFolderExtract = null
-        if (treeUri == null || pending == null) return@rememberLauncherForActivityResult
-        val (item, manifest) = pending
-        val vmk = VaultSessionManager.borrowVmkCopy() ?: return@rememberLauncherForActivityResult
+        if (pending == null) return@rememberLauncherForActivityResult
+        val (item, manifest, foreignVmk) = pending
+        if (treeUri == null) {
+            foreignVmk?.let { RamZeroizer.zero(it) }
+            return@rememberLauncherForActivityResult
+        }
+        val vmk = foreignVmk ?: VaultSessionManager.borrowVmkCopy()
+            ?: return@rememberLauncherForActivityResult
         val header = item.header ?: run { RamZeroizer.zero(vmk); return@rememberLauncherForActivityResult }
         scope.launch {
             statusMessage = "Extracting folder (${manifest.entries.size} files)…"
@@ -227,29 +301,108 @@ fun EncryptedCloudGalleryScreen(
         }
     }
 
+    // SAF CreateDocument to export a self-contained .encv container (with ECKEYF01 footer)
+    val exportEncvLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/octet-stream")
+    ) { destUri: Uri? ->
+        val item = pendingExportEncv
+        pendingExportEncv = null
+        if (destUri == null || item == null) return@rememberLauncherForActivityResult
+        scope.launch {
+            statusMessage = "Exporting self-contained .encv…"
+            val msg = withContext(Dispatchers.IO) {
+                runCatching {
+                    val srcFile = localStore.getFile(item.id)
+                    val portableKey = if (!isDecoy) keyManager.exportPortableKeyJson() else null
+                    val selfContained = context.contentResolver.openOutputStream(destUri)?.use { out ->
+                        EncvKeyFooter.copyAsSelfContained(srcFile, out, portableKey)
+                    } ?: error("Unable to open destination file")
+                    if (selfContained) {
+                        "Exported self-contained .encv — decryptable after reinstall with your password or 12-word phrase."
+                    } else {
+                        "Exported .encv container."
+                    }
+                }.getOrElse { "Export failed: ${it.message}" }
+            }
+            statusMessage = msg
+        }
+    }
+
     // SAF OpenDocument to import an external .encv container directly into local vault
     val importEncvLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
     ) { uri ->
         if (uri != null) {
             scope.launch {
-                val msg = withContext(Dispatchers.IO) {
+                val (msg, importedName, needsFooterUnlock) = withContext(Dispatchers.IO) {
                     runCatching {
                         val dest = localStore.allocateNewContainerFile()
                         context.contentResolver.openInputStream(uri)?.use { input ->
                             localStore.openContainerOutputStream(dest).use { out -> input.copyTo(out) }
                         } ?: error("Cannot read selected .encv file")
-                        "Imported .encv container into Local Vault"
-                    }.getOrElse { "Import failed: ${it.message}" }
+
+                        val hasFooter = EncvKeyFooter.hasFooter(dest)
+                        val sessionVmk = VaultSessionManager.borrowVmkCopy()
+                        val parsedHeader = if (sessionVmk != null) {
+                            try {
+                                val hdrBytes = localStore.readByteRange(
+                                    dest.name, 0L, (EncvFormat.HEADER_SIZE - 1).toLong()
+                                )
+                                EncvHeaderParser.parseHeader(hdrBytes, sessionVmk)
+                            } catch (_: Throwable) {
+                                null
+                            } finally {
+                                RamZeroizer.zero(sessionVmk)
+                            }
+                        } else {
+                            null
+                        }
+
+                        when {
+                            parsedHeader != null ->
+                                Triple("Imported .encv container into Local Vault", dest.name, false)
+                            hasFooter ->
+                                Triple(
+                                    "Imported self-contained .encv — enter its password or 12-word phrase to unlock.",
+                                    dest.name,
+                                    true
+                                )
+                            else ->
+                                Triple(
+                                    "Imported .encv (locked: encrypted with a different vault key and no ECKEYF01 footer).",
+                                    dest.name,
+                                    false
+                                )
+                        }
+                    }.getOrElse { Triple("Import failed: ${it.message}", null, false) }
                 }
                 statusMessage = msg
-                reload()
+                val refreshed = reload()
+                if (needsFooterUnlock && importedName != null) {
+                    refreshed.firstOrNull { it.id == importedName }?.let { importedItem ->
+                        unlockCredential = ""
+                        unlockCredentialVisible = false
+                        unlockError = null
+                        unlockTargetItem = importedItem
+                    }
+                }
             }
         }
     }
 
     fun openItem(item: VaultItemDescriptor) {
-        val header = item.header ?: return
+        val header = item.header
+        if (header == null) {
+            if (item.hasKeyFooter) {
+                unlockCredential = ""
+                unlockCredentialVisible = false
+                unlockError = null
+                unlockTargetItem = item
+            } else {
+                statusMessage = "This .encv belongs to another vault and does not include an ECKEYF01 key footer."
+            }
+            return
+        }
         val meta = header.metadata
         when {
             meta.mode == ContainerMode.BUNDLE_FOLDER -> {
@@ -266,6 +419,8 @@ fun EncryptedCloudGalleryScreen(
                         }
                     }
                     if (manifest != null) {
+                        openBundleForeignVmk?.let { RamZeroizer.zero(it) }
+                        openBundleForeignVmk = null
                         openBundleItem = item
                         openBundleManifest = manifest
                     } else {
@@ -277,7 +432,7 @@ fun EncryptedCloudGalleryScreen(
                 onPlayMedia(item)
             }
             else -> {
-                pendingSingleExtract = item to null
+                pendingSingleExtract = Triple(item, null, null)
                 saveSingleLauncher.launch(meta.originalName)
             }
         }
@@ -452,13 +607,20 @@ fun EncryptedCloudGalleryScreen(
                     GalleryGridCard(
                         item = item,
                         privacyBlur = privacyBlur,
+                        canExport = item.header != null && !isDecoy,
                         onOpen = { openItem(item) },
+                        onExport = {
+                            val base = item.header?.metadata?.originalName
+                                ?: item.opaqueFileName.removeSuffix(EncvFormat.FILE_EXTENSION)
+                            pendingExportEncv = item
+                            exportEncvLauncher.launch("${EncvChunkEncryptor.sanitizeFileName(base)}${EncvFormat.FILE_EXTENSION}")
+                        },
                         onExtract = {
-                            if (item.header?.metadata?.mode == ContainerMode.BUNDLE_FOLDER) {
+                            if (item.header == null || item.header.metadata.mode == ContainerMode.BUNDLE_FOLDER) {
                                 openItem(item)
                             } else {
-                                pendingSingleExtract = item to null
-                                saveSingleLauncher.launch(item.header?.metadata?.originalName ?: "decrypted.bin")
+                                pendingSingleExtract = Triple(item, null, null)
+                                saveSingleLauncher.launch(item.header.metadata.originalName)
                             }
                         },
                         onDelete = { itemToDelete = item }
@@ -473,13 +635,20 @@ fun EncryptedCloudGalleryScreen(
                 items(items, key = { it.id }) { item ->
                     GalleryListRow(
                         item = item,
+                        canExport = item.header != null && !isDecoy,
                         onOpen = { openItem(item) },
+                        onExport = {
+                            val base = item.header?.metadata?.originalName
+                                ?: item.opaqueFileName.removeSuffix(EncvFormat.FILE_EXTENSION)
+                            pendingExportEncv = item
+                            exportEncvLauncher.launch("${EncvChunkEncryptor.sanitizeFileName(base)}${EncvFormat.FILE_EXTENSION}")
+                        },
                         onExtract = {
-                            if (item.header?.metadata?.mode == ContainerMode.BUNDLE_FOLDER) {
+                            if (item.header == null || item.header.metadata.mode == ContainerMode.BUNDLE_FOLDER) {
                                 openItem(item)
                             } else {
-                                pendingSingleExtract = item to null
-                                saveSingleLauncher.launch(item.header?.metadata?.originalName ?: "decrypted.bin")
+                                pendingSingleExtract = Triple(item, null, null)
+                                saveSingleLauncher.launch(item.header.metadata.originalName)
                             }
                         },
                         onDelete = { itemToDelete = item }
@@ -494,10 +663,7 @@ fun EncryptedCloudGalleryScreen(
         val bundleItem = openBundleItem!!
         val manifest = openBundleManifest!!
         AlertDialog(
-            onDismissRequest = {
-                openBundleItem = null
-                openBundleManifest = null
-            },
+            onDismissRequest = { closeBundleDialog(zeroForeignVmk = true) },
             containerColor = MaterialTheme.colorScheme.surface,
             title = {
                 Column {
@@ -523,9 +689,9 @@ fun EncryptedCloudGalleryScreen(
                                 .clip(RoundedCornerShape(8.dp))
                                 .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f))
                                 .clickable {
-                                    openBundleItem = null
-                                    openBundleManifest = null
-                                    pendingSingleExtract = bundleItem to entry
+                                    val transferredVmk = openBundleForeignVmk
+                                    closeBundleDialog(zeroForeignVmk = false)
+                                    pendingSingleExtract = Triple(bundleItem, entry, transferredVmk)
                                     saveSingleLauncher.launch(entry.relativePath.substringAfterLast('/'))
                                 }
                                 .padding(horizontal = 10.dp, vertical = 8.dp),
@@ -543,16 +709,15 @@ fun EncryptedCloudGalleryScreen(
                 }
             },
             dismissButton = {
-                OutlinedButton(onClick = {
-                    openBundleItem = null
-                    openBundleManifest = null
-                }) { Text("Close") }
+                OutlinedButton(onClick = { closeBundleDialog(zeroForeignVmk = true) }) {
+                    Text("Close")
+                }
             },
             confirmButton = {
                 Button(onClick = {
-                    openBundleItem = null
-                    openBundleManifest = null
-                    pendingFolderExtract = bundleItem to manifest
+                    val transferredVmk = openBundleForeignVmk
+                    closeBundleDialog(zeroForeignVmk = false)
+                    pendingFolderExtract = Triple(bundleItem, manifest, transferredVmk)
                     saveFolderLauncher.launch(null)
                 }) {
                     Text("Extract All")
@@ -561,15 +726,232 @@ fun EncryptedCloudGalleryScreen(
         )
     }
 
+    // Unlock Self-Contained .encv Dialog (cross-install decryption via ECKEYF01 footer)
+    unlockTargetItem?.let { target ->
+        AlertDialog(
+            onDismissRequest = {
+                if (!unlockInProgress) {
+                    unlockCredential = ""
+                    unlockError = null
+                    unlockTargetItem = null
+                }
+            },
+            containerColor = MaterialTheme.colorScheme.surface,
+            title = {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(
+                        Icons.Rounded.Lock,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.secondary,
+                        modifier = Modifier.size(20.dp)
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Text("Unlock Self-Contained .encv", style = MaterialTheme.typography.titleMedium)
+                }
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "This file was exported from another vault install. Enter its original master password OR 12-word recovery phrase to decrypt it in RAM.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    OutlinedTextField(
+                        value = unlockCredential,
+                        onValueChange = {
+                            unlockCredential = it
+                            unlockError = null
+                        },
+                        enabled = !unlockInProgress,
+                        modifier = Modifier.fillMaxWidth(),
+                        singleLine = false,
+                        maxLines = 3,
+                        label = {
+                            Text("Password or 12-word recovery phrase", style = MaterialTheme.typography.bodySmall)
+                        },
+                        visualTransformation = if (unlockCredentialVisible) {
+                            VisualTransformation.None
+                        } else {
+                            PasswordVisualTransformation()
+                        },
+                        keyboardOptions = KeyboardOptions(
+                            keyboardType = KeyboardType.Password,
+                            autoCorrectEnabled = false
+                        ),
+                        trailingIcon = {
+                            IconButton(onClick = { unlockCredentialVisible = !unlockCredentialVisible }) {
+                                Icon(
+                                    imageVector = if (unlockCredentialVisible) {
+                                        Icons.Rounded.VisibilityOff
+                                    } else {
+                                        Icons.Rounded.Visibility
+                                    },
+                                    contentDescription = "Toggle visibility",
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                        }
+                    )
+                    unlockError?.let { err ->
+                        Text(
+                            text = err,
+                            style = CryptoBadgeTextStyle,
+                            color = MaterialTheme.colorScheme.error
+                        )
+                    }
+                    if (unlockInProgress) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                            Text("Verifying key via Argon2id…", style = CryptoBadgeTextStyle)
+                        }
+                    }
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    enabled = !unlockInProgress,
+                    onClick = {
+                        unlockCredential = ""
+                        unlockError = null
+                        unlockTargetItem = null
+                    }
+                ) { Text("Cancel") }
+            },
+            confirmButton = {
+                Button(
+                    enabled = unlockCredential.isNotBlank() && !unlockInProgress,
+                    onClick = {
+                        val credChars = unlockCredential.toCharArray()
+                        unlockInProgress = true
+                        unlockError = null
+                        scope.launch {
+                            var unwrappedVmk: ByteArray? = null
+                            var parsedHeader: EncvHeader? = null
+                            var bundleManifest: EncvBundleCodec.BundleManifest? = null
+                            val errMsg = withContext(Dispatchers.Default) {
+                                try {
+                                    val srcFile = localStore.getFile(target.id)
+                                    val footerJson = EncvKeyFooter.readFooterJson(srcFile)
+                                        ?: return@withContext "No valid ECKEYF01 key footer found."
+                                    val vmk = EncvKeyFooter.unwrapVmkFromFooter(footerJson, credChars)
+                                        ?: return@withContext "Password or 12-word phrase did not match this .encv file."
+                                    val hdrBytes = localStore.readByteRange(
+                                        target.id, 0L, (EncvFormat.HEADER_SIZE - 1).toLong()
+                                    )
+                                    val header = try {
+                                        EncvHeaderParser.parseHeader(hdrBytes, vmk)
+                                    } catch (t: Throwable) {
+                                        RamZeroizer.zero(vmk)
+                                        return@withContext "Container header verification failed: ${t.message}"
+                                    }
+                                    if (header.metadata.mode == ContainerMode.BUNDLE_FOLDER) {
+                                        val reader = EncvExtractor.RangeReader { s, e ->
+                                            localStore.readByteRange(target.id, s, e)
+                                        }
+                                        val manifest = try {
+                                            EncvExtractor.readBundleManifest(header, vmk, reader)
+                                        } catch (t: Throwable) {
+                                            RamZeroizer.zero(vmk)
+                                            return@withContext "Unable to read encrypted folder manifest: ${t.message}"
+                                        }
+                                        bundleManifest = manifest
+                                    }
+                                    unwrappedVmk = vmk
+                                    parsedHeader = header
+                                    null
+                                } finally {
+                                    RamZeroizer.zero(credChars)
+                                }
+                            }
+                            unlockInProgress = false
+                            if (errMsg != null || unwrappedVmk == null || parsedHeader == null) {
+                                unwrappedVmk?.let { RamZeroizer.zero(it) }
+                                unlockError = errMsg ?: "Unable to unlock container."
+                            } else {
+                                unlockCredential = ""
+                                unlockCredentialVisible = false
+                                unlockError = null
+                                unlockTargetItem = null
+                                val unlockedItem = target.copy(header = parsedHeader)
+                                if (bundleManifest != null) {
+                                    openBundleForeignVmk?.let { RamZeroizer.zero(it) }
+                                    openBundleForeignVmk = unwrappedVmk
+                                    openBundleItem = unlockedItem
+                                    openBundleManifest = bundleManifest
+                                } else {
+                                    zeroForeignSession()
+                                    unlockedForeignSession = Triple(unlockedItem, unwrappedVmk!!, parsedHeader!!)
+                                }
+                            }
+                        }
+                    }
+                ) { Text("Unlock") }
+            }
+        )
+    }
+
+    // Unlocked single self-contained file prompt (save via SAF)
+    unlockedForeignSession?.let { (unlockedItem, foreignVmk, header) ->
+        val meta = header.metadata
+        AlertDialog(
+            onDismissRequest = { zeroForeignSession() },
+            containerColor = MaterialTheme.colorScheme.surface,
+            title = {
+                Text(
+                    "Self-Contained File Unlocked",
+                    style = MaterialTheme.typography.titleMedium
+                )
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text(
+                        meta.originalName,
+                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        "${meta.mimeType} • ${formatBytes(header.plainSize)} • ${meta.engineUsed}",
+                        style = CryptoBadgeTextStyle,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        "Tap Decrypt & Save to export the original file. The temporary key will be zeroed from RAM right after.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { zeroForeignSession() }) { Text("Cancel") }
+            },
+            confirmButton = {
+                Button(onClick = {
+                    unlockedForeignSession = null // Ownership transferred to pendingSingleExtract
+                    pendingSingleExtract = Triple(unlockedItem, null, foreignVmk)
+                    saveSingleLauncher.launch(meta.originalName)
+                }) {
+                    Text("Decrypt & Save")
+                }
+            }
+        )
+    }
+
     // Delete confirmation
     itemToDelete?.let { target ->
+        val label = target.header?.metadata?.originalName
+            ?: if (target.hasKeyFooter) "Self-Contained .encv" else target.opaqueFileName
         AlertDialog(
             onDismissRequest = { itemToDelete = null },
             containerColor = MaterialTheme.colorScheme.surface,
             title = { Text("Delete Encrypted Container?") },
             text = {
                 Text(
-                    "Permanently remove \"${target.header?.metadata?.originalName ?: target.opaqueFileName}\" from this vault? This cannot be undone.",
+                    "Permanently remove \"$label\" from this vault? This cannot be undone.",
                     style = MaterialTheme.typography.bodySmall
                 )
             },
@@ -593,11 +975,14 @@ fun EncryptedCloudGalleryScreen(
 private fun GalleryGridCard(
     item: VaultItemDescriptor,
     privacyBlur: Boolean,
+    canExport: Boolean,
     onOpen: () -> Unit,
+    onExport: () -> Unit,
     onExtract: () -> Unit,
     onDelete: () -> Unit
 ) {
     val meta = item.header?.metadata
+    val isLockedForeign = item.header == null && item.hasKeyFooter
     val thumbBitmap = remember(item.id, meta?.thumbnailWebp?.size) {
         RamThumbnailLoader.getOrDecode(item.id, meta?.thumbnailWebp)
     }
@@ -626,13 +1011,14 @@ private fun GalleryGridCard(
                 } else {
                     Icon(
                         imageVector = when {
+                            isLockedForeign -> Icons.Rounded.Lock
                             isFolder -> Icons.Rounded.FolderZip
                             isVideo -> Icons.Rounded.PlayCircle
                             isAudio -> Icons.Rounded.MusicNote
                             else -> Icons.Rounded.Description
                         },
                         contentDescription = null,
-                        tint = if (isFolder) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.primary,
+                        tint = if (isFolder || isLockedForeign) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.primary,
                         modifier = Modifier.size(30.dp)
                     )
                 }
@@ -646,7 +1032,22 @@ private fun GalleryGridCard(
                     )
                 }
 
-                if (meta != null && (meta.durationMs > 0L || isFolder)) {
+                if (isLockedForeign) {
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.BottomEnd)
+                            .padding(5.dp)
+                            .clip(RoundedCornerShape(5.dp))
+                            .background(MaterialTheme.colorScheme.secondary.copy(alpha = 0.9f))
+                            .padding(horizontal = 6.dp, vertical = 2.dp)
+                    ) {
+                        Text(
+                            text = "Unlock",
+                            style = CryptoBadgeTextStyle,
+                            color = Color.White
+                        )
+                    }
+                } else if (meta != null && (meta.durationMs > 0L || isFolder)) {
                     Box(
                         modifier = Modifier
                             .align(Alignment.BottomEnd)
@@ -666,7 +1067,8 @@ private fun GalleryGridCard(
 
             Column(modifier = Modifier.padding(8.dp)) {
                 Text(
-                    text = meta?.originalName ?: item.opaqueFileName,
+                    text = meta?.originalName
+                        ?: if (isLockedForeign) "Self-Contained .encv (Locked)" else item.opaqueFileName,
                     style = MaterialTheme.typography.titleSmall,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
@@ -677,7 +1079,11 @@ private fun GalleryGridCard(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
-                        text = "${formatBytes(item.encryptedSizeBytes)} • ${meta?.engineUsed ?: "AES"}",
+                        text = if (isLockedForeign) {
+                            "${formatBytes(item.encryptedSizeBytes)} • Tap to unlock"
+                        } else {
+                            "${formatBytes(item.encryptedSizeBytes)} • ${meta?.engineUsed ?: "AES"}"
+                        },
                         style = CryptoBadgeTextStyle,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1,
@@ -685,8 +1091,15 @@ private fun GalleryGridCard(
                         modifier = Modifier.weight(1f)
                     )
                     Row {
-                        IconButton(onClick = onExtract, modifier = Modifier.size(24.dp)) {
-                            Icon(Icons.Rounded.Download, contentDescription = "Extract", modifier = Modifier.size(15.dp), tint = MaterialTheme.colorScheme.primary)
+                        if (canExport) {
+                            IconButton(onClick = onExport, modifier = Modifier.size(24.dp)) {
+                                Icon(Icons.Rounded.UploadFile, contentDescription = "Export self-contained .encv", modifier = Modifier.size(15.dp), tint = MaterialTheme.colorScheme.secondary)
+                            }
+                        }
+                        if (!isLockedForeign && item.header != null) {
+                            IconButton(onClick = onExtract, modifier = Modifier.size(24.dp)) {
+                                Icon(Icons.Rounded.Download, contentDescription = "Extract", modifier = Modifier.size(15.dp), tint = MaterialTheme.colorScheme.primary)
+                            }
                         }
                         IconButton(onClick = onDelete, modifier = Modifier.size(24.dp)) {
                             Icon(Icons.Rounded.DeleteOutline, contentDescription = "Delete", modifier = Modifier.size(15.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -701,11 +1114,14 @@ private fun GalleryGridCard(
 @Composable
 private fun GalleryListRow(
     item: VaultItemDescriptor,
+    canExport: Boolean,
     onOpen: () -> Unit,
+    onExport: () -> Unit,
     onExtract: () -> Unit,
     onDelete: () -> Unit
 ) {
     val meta = item.header?.metadata
+    val isLockedForeign = item.header == null && item.hasKeyFooter
     val isFolder = meta?.mode == ContainerMode.BUNDLE_FOLDER
     VaultCard(modifier = Modifier.fillMaxWidth(), onClick = onOpen) {
         Row(
@@ -715,15 +1131,20 @@ private fun GalleryListRow(
             verticalAlignment = Alignment.CenterVertically
         ) {
             Icon(
-                imageVector = if (isFolder) Icons.Rounded.FolderZip else Icons.Rounded.InsertDriveFile,
+                imageVector = when {
+                    isLockedForeign -> Icons.Rounded.Lock
+                    isFolder -> Icons.Rounded.FolderZip
+                    else -> Icons.Rounded.InsertDriveFile
+                },
                 contentDescription = null,
-                tint = if (isFolder) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.primary,
+                tint = if (isFolder || isLockedForeign) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.primary,
                 modifier = Modifier.size(22.dp)
             )
             Spacer(Modifier.width(10.dp))
             Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = meta?.originalName ?: item.opaqueFileName,
+                    text = meta?.originalName
+                        ?: if (isLockedForeign) "Self-Contained .encv (Locked)" else item.opaqueFileName,
                     style = MaterialTheme.typography.titleSmall,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
@@ -734,14 +1155,25 @@ private fun GalleryListRow(
                         style = CryptoBadgeTextStyle,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
-                    if (isFolder) {
-                        StatusPill("${meta?.itemCount ?: 0} items", MaterialTheme.colorScheme.secondary, showDot = false)
+                    if (isLockedForeign) {
+                        StatusPill("Unlock", MaterialTheme.colorScheme.secondary, showDot = false)
+                    } else {
+                        if (isFolder) {
+                            StatusPill("${meta?.itemCount ?: 0} items", MaterialTheme.colorScheme.secondary, showDot = false)
+                        }
+                        StatusPill(meta?.engineUsed ?: "AES", MaterialTheme.colorScheme.primary, showDot = false)
                     }
-                    StatusPill(meta?.engineUsed ?: "AES", MaterialTheme.colorScheme.primary, showDot = false)
                 }
             }
-            IconButton(onClick = onExtract, modifier = Modifier.size(30.dp)) {
-                Icon(Icons.Rounded.Download, contentDescription = "Extract", modifier = Modifier.size(17.dp), tint = MaterialTheme.colorScheme.primary)
+            if (canExport) {
+                IconButton(onClick = onExport, modifier = Modifier.size(30.dp)) {
+                    Icon(Icons.Rounded.UploadFile, contentDescription = "Export self-contained .encv", modifier = Modifier.size(17.dp), tint = MaterialTheme.colorScheme.secondary)
+                }
+            }
+            if (!isLockedForeign && item.header != null) {
+                IconButton(onClick = onExtract, modifier = Modifier.size(30.dp)) {
+                    Icon(Icons.Rounded.Download, contentDescription = "Extract", modifier = Modifier.size(17.dp), tint = MaterialTheme.colorScheme.primary)
+                }
             }
             IconButton(onClick = onDelete, modifier = Modifier.size(30.dp)) {
                 Icon(Icons.Rounded.DeleteOutline, contentDescription = "Delete", modifier = Modifier.size(17.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)

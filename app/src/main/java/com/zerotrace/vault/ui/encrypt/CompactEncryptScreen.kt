@@ -73,10 +73,12 @@ import androidx.documentfile.provider.DocumentFile
 import com.zerotrace.vault.core.crypto.AesGcmGpuEngine
 import com.zerotrace.vault.core.crypto.BenchmarkResult
 import com.zerotrace.vault.core.crypto.ComputeBackend
+import com.zerotrace.vault.core.crypto.VaultKeyManager
 import com.zerotrace.vault.core.security.RamZeroizer
 import com.zerotrace.vault.core.security.VaultSessionManager
 import com.zerotrace.vault.data.container.ContainerMode
 import com.zerotrace.vault.data.container.EncvChunkEncryptor
+import com.zerotrace.vault.data.container.EncvKeyFooter
 import com.zerotrace.vault.data.container.EncryptionOptions
 import com.zerotrace.vault.data.container.EncryptionOutputItem
 import com.zerotrace.vault.data.container.EncryptionProgress
@@ -111,6 +113,7 @@ private enum class OutputTarget(val label: String) {
 @Composable
 fun CompactEncryptScreen(
     settings: VaultSettings,
+    keyManager: VaultKeyManager,
     onEncryptionCompleted: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -132,6 +135,7 @@ fun CompactEncryptScreen(
     var isEncrypting by remember { mutableStateOf(false) }
     var progressState by remember { mutableStateOf<EncryptionProgress?>(null) }
     var completedResults by remember { mutableStateOf<List<EncryptionOutputItem>>(emptyList()) }
+    var lastExportedSelfContained by remember { mutableStateOf(false) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
 
     var isBenchmarking by remember { mutableStateOf(false) }
@@ -241,20 +245,25 @@ fun CompactEncryptScreen(
         )
         val localStore = LocalVaultStorageProvider(context, isDecoy)
         val exportUri = exportTreeUri
+        val exportingToFolder = outputTarget == OutputTarget.EXPORT_FOLDER && exportUri != null
+        val attachKeyFooter = exportingToFolder && !isDecoy
 
         isEncrypting = true
         errorMessage = null
         completedResults = emptyList()
+        lastExportedSelfContained = false
         progressState = EncryptionProgress(0, filesSnapshot.size, "Initializing…", 0L, totalSelectedBytes, telemetry.activeBackend, 0.0)
 
         scope.launch {
             val results = mutableListOf<EncryptionOutputItem>()
             var failure: String? = null
+            var wroteFooter = false
             withContext(Dispatchers.IO) {
                 try {
+                    val portableKeyJson = if (attachKeyFooter) keyManager.exportPortableKeyJson() else null
                     if (options.mode == ContainerMode.BUNDLE_FOLDER) {
                         val safeName = "${EncvChunkEncryptor.sanitizeFileName(options.folderName)}.encv"
-                        val outStream = if (outputTarget == OutputTarget.EXPORT_FOLDER && exportUri != null) {
+                        val outStream = if (exportingToFolder && exportUri != null) {
                             val tree = DocumentFile.fromTreeUri(context, exportUri)
                                 ?: error("Cannot access export folder")
                             val created = tree.createFile("application/octet-stream", safeName)
@@ -268,12 +277,17 @@ fun CompactEncryptScreen(
                             val item = EncvChunkEncryptor.encryptFolderBundle(
                                 context, filesSnapshot, out, vmk, options
                             ) { prog -> progressState = prog }
+                            if (portableKeyJson != null) {
+                                EncvKeyFooter.writeFooter(out, portableKeyJson)
+                                out.flush()
+                                wroteFooter = true
+                            }
                             results.add(item)
                         }
                     } else {
                         filesSnapshot.forEachIndexed { idx, src ->
                             val safeName = "${EncvChunkEncryptor.sanitizeFileName(src.displayName)}.encv"
-                            val outStream = if (outputTarget == OutputTarget.EXPORT_FOLDER && exportUri != null) {
+                            val outStream = if (exportingToFolder && exportUri != null) {
                                 val tree = DocumentFile.fromTreeUri(context, exportUri)
                                     ?: error("Cannot access export folder")
                                 val created = tree.createFile("application/octet-stream", safeName)
@@ -287,6 +301,11 @@ fun CompactEncryptScreen(
                                 val item = EncvChunkEncryptor.encryptSingleFile(
                                     context, src, out, vmk, options, idx, filesSnapshot.size
                                 ) { prog -> progressState = prog }
+                                if (portableKeyJson != null) {
+                                    EncvKeyFooter.writeFooter(out, portableKeyJson)
+                                    out.flush()
+                                    wroteFooter = true
+                                }
                                 results.add(item)
                             }
                         }
@@ -303,6 +322,7 @@ fun CompactEncryptScreen(
             if (failure != null) {
                 errorMessage = failure
             } else {
+                lastExportedSelfContained = wroteFooter
                 completedResults = results
                 selectedFiles.clear()
                 onEncryptionCompleted()
@@ -642,7 +662,11 @@ fun CompactEncryptScreen(
                             color = MaterialTheme.colorScheme.onSurface
                         )
                         Text(
-                            text = "Tip: Original source files remain untouched until you delete them in Files/Gallery for safety.",
+                            text = if (lastExportedSelfContained) {
+                                "Self-contained .encv saved (ECKEYF01 footer) — decryptable after reinstall using your password or 12-word recovery phrase."
+                            } else {
+                                "Tip: Original source files remain untouched until you delete them in Files/Gallery for safety."
+                            },
                             style = CryptoBadgeTextStyle,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )

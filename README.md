@@ -96,6 +96,8 @@ intraOffset     = plainOffset % 262144
 encryptedOffset = 16460 + (chunkIndex * 262160)
 ```
 
+> **Self-Contained Export Footer (`ECKEYF01`):** Exported `.encv` files (via **Save to Folder** or the **Export** icon in the **Vault** tab, outside Decoy mode) append `[portableKeyJson UTF-8][4 B UInt32 BE jsonLen][8 B "ECKEYF01"]` strictly after the final chunk (~500 bytes overhead). It embeds **only** the encrypted/wrapped VMK slots (`pwWrappedVmk`, `recWrappedVmk`) plus their salts, IVs, and KDF tag — never plaintext passwords, biometric keys, or decoy vault data — so exported `.encv` files remain decryptable after uninstalling and reinstalling the app using their original password or 12-word recovery phrase.
+
 ---
 
 ## Project Structure
@@ -200,6 +202,7 @@ Then regenerate `app/src/main/cpp/aes256_ctr_spv.h` as a `uint32_t` little-endia
    - Tap encrypted videos/audio to play inside **ZeroTracePlayerScreen** directly from RAM (0 B written to disk).
    - Tap an encrypted folder bundle to inspect its contents and extract any single file (decrypts only its chunks) or tap **Extract All**.
    - Tap the download icon on any item to decrypt and save it back out via SAF.
+   - Tap the upload/export icon on any item to export a **self-contained `.encv`** (with `ECKEYF01` key footer). After uninstalling/reinstalling the app, tap the folder-open icon to import that `.encv` and enter its original password or 12-word recovery phrase to decrypt it.
 4. **Settings & Stealth** (gear icon)
    - Switch between **Light Daylight** and **Dark OLED** themes.
    - Change compute backend preference (`Auto GPU Primary → CPU`, `Prefer Vulkan GPU`, `Prefer OpenGL ES 3.1`, or `CPU Only`).

@@ -224,6 +224,18 @@ class VaultKeyManager(private val context: Context) {
         vaultFile.delete()
     }
 
+    /**
+     * Returns portable encrypted key JSON (password + 12-word recovery wrapped VMK only)
+     * for embedding inside exported self-contained `.encv` files.
+     * Excludes device-bound biometric keys, failed-attempt counts, and decoy profiles.
+     */
+    fun exportPortableKeyJson(): ByteArray? {
+        val json = readJson() ?: return null
+        return runCatching {
+            com.zerotrace.vault.data.container.EncvKeyFooter.buildPortableKeyJson(json)
+        }.getOrNull()
+    }
+
     private fun tryUnwrap(
         json: JSONObject,
         algTag: String,
