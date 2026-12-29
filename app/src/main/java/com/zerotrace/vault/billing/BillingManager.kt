@@ -14,7 +14,6 @@ import com.android.billingclient.api.PurchasesUpdatedListener
 import com.android.billingclient.api.QueryProductDetailsParams
 import com.android.billingclient.api.QueryPurchasesParams
 import com.android.billingclient.api.acknowledgePurchase
-import com.android.billingclient.api.queryProductDetails
 import com.android.billingclient.api.queryPurchasesAsync
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -25,7 +24,9 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
+import kotlin.coroutines.resume
 
 /**
  * Application-scoped Google Play Billing Library 9.2.1 manager (Subscription Plan v4).
@@ -120,21 +121,27 @@ class BillingManager(context: Context) : PurchasesUpdatedListener {
             )
             .build()
 
-        val result = billingClient.queryProductDetails(params)
-        if (result.billingResult.responseCode != BillingClient.BillingResponseCode.OK) {
+        val (billingResult, queryResult) = suspendCancellableCoroutine { cont ->
+            billingClient.queryProductDetailsAsync(params) { result, detailsResult ->
+                if (cont.isActive) {
+                    cont.resume(result to detailsResult)
+                }
+            }
+        }
+        if (billingResult.responseCode != BillingClient.BillingResponseCode.OK) {
             _state.update {
                 it.copy(
                     offersLoaded = true,
-                    errorMessage = "Could not load subscription plans (code ${result.billingResult.responseCode})."
+                    errorMessage = "Could not load subscription plans (code ${billingResult.responseCode})."
                 )
             }
             return
         }
 
-        val unfetched = result.unfetchedProductList.firstOrNull {
+        val unfetched = queryResult.unfetchedProductList.firstOrNull {
             it.productId == SubscriptionEntitlements.PRO_SUBSCRIPTION_ID
         }
-        val details = result.productDetailsList?.firstOrNull {
+        val details = queryResult.productDetailsList.firstOrNull {
             it.productId == SubscriptionEntitlements.PRO_SUBSCRIPTION_ID
         }
         if (details == null) {
