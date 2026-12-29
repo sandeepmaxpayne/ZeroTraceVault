@@ -52,6 +52,9 @@ class BillingManager(context: Context) : PurchasesUpdatedListener {
     @Volatile
     private var latestProductDetails: ProductDetails? = null
 
+    @Volatile
+    private var latestLifetimeProductDetails: ProductDetails? = null
+
     private val billingClient: BillingClient = BillingClient.newBuilder(appContext)
         .setListener(this)
         .enablePendingPurchases(
@@ -83,6 +86,7 @@ class BillingManager(context: Context) : PurchasesUpdatedListener {
         if (billingClient.isReady) {
             scope.launch {
                 querySubscriptionOffers()
+                queryLifetimeOffer()
                 refreshPurchases()
             }
             return
@@ -93,6 +97,7 @@ class BillingManager(context: Context) : PurchasesUpdatedListener {
                     _state.update { it.copy(billingReady = true, errorMessage = null) }
                     scope.launch {
                         querySubscriptionOffers()
+                        queryLifetimeOffer()
                         refreshPurchases()
                     }
                 } else {
@@ -171,6 +176,41 @@ class BillingManager(context: Context) : PurchasesUpdatedListener {
         }
     }
 
+    suspend fun queryLifetimeOffer() {
+        if (!billingClient.isReady) return
+        val params = QueryProductDetailsParams.newBuilder()
+            .setProductList(
+                listOf(
+                    QueryProductDetailsParams.Product.newBuilder()
+                        .setProductId(SubscriptionEntitlements.PRO_LIFETIME_PRODUCT_ID)
+                        .setProductType(BillingClient.ProductType.INAPP)
+                        .build()
+                )
+            )
+            .build()
+
+        val (billingResult, queryResult) = suspendCancellableCoroutine { cont ->
+            billingClient.queryProductDetailsAsync(params) { result, detailsResult ->
+                if (cont.isActive) {
+                    cont.resume(result to detailsResult)
+                }
+            }
+        }
+        if (billingResult.responseCode != BillingClient.BillingResponseCode.OK) return
+
+        val details = queryResult.productDetailsList.firstOrNull {
+            it.productId == SubscriptionEntitlements.PRO_LIFETIME_PRODUCT_ID
+        }
+        latestLifetimeProductDetails = details
+        val lifetimeOffer = details?.let { resolveLifetimeOffer(it) }
+        _state.update {
+            it.copy(
+                lifetimePlan = lifetimeOffer,
+                billingReady = true
+            )
+        }
+    }
+
     suspend fun refreshPurchases(showFeedback: Boolean = false) {
         if (!billingClient.isReady) {
             applyOfflineFallback()
@@ -180,36 +220,65 @@ class BillingManager(context: Context) : PurchasesUpdatedListener {
             return
         }
 
-        val params = QueryPurchasesParams.newBuilder()
-            .setProductType(BillingClient.ProductType.SUBS)
-            .build()
-        val result = billingClient.queryPurchasesAsync(params)
-        if (result.billingResult.responseCode != BillingClient.BillingResponseCode.OK) {
+        val subsResult = billingClient.queryPurchasesAsync(
+            QueryPurchasesParams.newBuilder()
+                .setProductType(BillingClient.ProductType.SUBS)
+                .build()
+        )
+        val inAppResult = billingClient.queryPurchasesAsync(
+            QueryPurchasesParams.newBuilder()
+                .setProductType(BillingClient.ProductType.INAPP)
+                .build()
+        )
+
+        val subsOk = subsResult.billingResult.responseCode == BillingClient.BillingResponseCode.OK
+        val inAppOk = inAppResult.billingResult.responseCode == BillingClient.BillingResponseCode.OK
+        if (!subsOk && !inAppOk) {
             applyOfflineFallback()
             if (showFeedback) {
+                val errResult = subsResult.billingResult
                 _state.update {
-                    it.copy(errorMessage = "Unable to verify purchases: ${result.billingResult.debugMessage.ifBlank { "error ${result.billingResult.responseCode}" }}")
+                    it.copy(errorMessage = "Unable to verify purchases: ${errResult.debugMessage.ifBlank { "error ${errResult.responseCode}" }}")
                 }
             }
             return
         }
 
         var hasActivePro = false
+        var hasLifetime = false
         var hasSuspended = false
         var detectedPlanId: String? = null
 
-        for (purchase in result.purchasesList) {
-            if (!purchase.products.contains(SubscriptionEntitlements.PRO_SUBSCRIPTION_ID)) continue
-            val isPurchased = purchase.purchaseState == Purchase.PurchaseState.PURCHASED
-            if (isPurchased && purchase.isSuspended) {
-                hasSuspended = true
-                continue
+        if (inAppOk) {
+            for (purchase in inAppResult.purchasesList) {
+                if (!purchase.products.contains(SubscriptionEntitlements.PRO_LIFETIME_PRODUCT_ID)) continue
+                if (purchase.purchaseState == Purchase.PurchaseState.PURCHASED) {
+                    hasActivePro = true
+                    hasLifetime = true
+                    detectedPlanId = SubscriptionEntitlements.PLAN_LIFETIME
+                    if (!purchase.isAcknowledged) {
+                        acknowledgePurchase(purchase)
+                    }
+                }
             }
-            if (SubscriptionEntitlements.shouldGrantPro(isPurchased, purchase.isSuspended)) {
-                hasActivePro = true
-                detectedPlanId = detectedPlanId ?: cache.readCachedEntitlement()?.basePlanId
-                if (!purchase.isAcknowledged) {
-                    acknowledgePurchase(purchase)
+        }
+
+        if (subsOk) {
+            for (purchase in subsResult.purchasesList) {
+                if (!purchase.products.contains(SubscriptionEntitlements.PRO_SUBSCRIPTION_ID)) continue
+                val isPurchased = purchase.purchaseState == Purchase.PurchaseState.PURCHASED
+                if (isPurchased && purchase.isSuspended) {
+                    hasSuspended = true
+                    continue
+                }
+                if (SubscriptionEntitlements.shouldGrantPro(isPurchased, purchase.isSuspended)) {
+                    hasActivePro = true
+                    if (!hasLifetime) {
+                        detectedPlanId = detectedPlanId ?: cache.readCachedEntitlement()?.basePlanId
+                    }
+                    if (!purchase.isAcknowledged) {
+                        acknowledgePurchase(purchase)
+                    }
                 }
             }
         }
@@ -220,14 +289,15 @@ class BillingManager(context: Context) : PurchasesUpdatedListener {
                 isPro = hasActivePro,
                 activeBasePlanId = if (hasActivePro) detectedPlanId else null,
                 isUsingOfflineCache = false,
-                isSuspended = hasSuspended,
+                isSuspended = hasSuspended && !hasLifetime,
                 isLoading = false,
                 errorMessage = if (hasSuspended && !hasActivePro) {
                     "Your subscription payment is paused or declined. Update payment in Google Play to restore Pro."
                 } else null,
                 statusMessage = when {
+                    showFeedback && hasLifetime -> "Zero-Trace Pro Lifetime unlocked!"
                     showFeedback && hasActivePro -> "Zero-Trace Pro subscription restored!"
-                    showFeedback && !hasActivePro -> "No active Pro subscription found for this Google Play account."
+                    showFeedback && !hasActivePro -> "No active Pro purchase found for this Google Play account."
                     else -> it.statusMessage
                 }
             )
@@ -334,6 +404,72 @@ class BillingManager(context: Context) : PurchasesUpdatedListener {
         }
     }
 
+    fun launchLifetimeFlow(activity: Activity) {
+        scope.launch {
+            _state.update { it.copy(isLoading = true, errorMessage = null, statusMessage = null) }
+
+            if (billingClient.isReady) {
+                queryLifetimeOffer()
+            } else {
+                _state.update {
+                    it.copy(
+                        isLoading = false,
+                        errorMessage = "Google Play Billing is unavailable on this device or build. Sign in to Google Play and try again."
+                    )
+                }
+                return@launch
+            }
+
+            val details = latestLifetimeProductDetails
+            val offer = details?.let { resolveLifetimeOffer(it) }
+            if (details == null || offer == null) {
+                _state.update {
+                    it.copy(
+                        isLoading = false,
+                        errorMessage = "Lifetime unlock is not configured in Google Play Console yet (product: ${SubscriptionEntitlements.PRO_LIFETIME_PRODUCT_ID})."
+                    )
+                }
+                return@launch
+            }
+
+            val productParamsBuilder = BillingFlowParams.ProductDetailsParams.newBuilder()
+                .setProductDetails(details)
+            // PBL 9.2+ throws if an empty offerToken is passed; only set when non-blank.
+            if (!offer.offerToken.isNullOrBlank()) {
+                productParamsBuilder.setOfferToken(offer.offerToken)
+            }
+            val flowParams = BillingFlowParams.newBuilder()
+                .setProductDetailsParamsList(listOf(productParamsBuilder.build()))
+                .build()
+
+            pendingPurchasePlanId = SubscriptionEntitlements.PLAN_LIFETIME
+            withContext(Dispatchers.Main) {
+                val launchResult = billingClient.launchBillingFlow(activity, flowParams)
+                if (launchResult.responseCode == BillingClient.BillingResponseCode.OK) {
+                    _state.update { it.copy(isLoading = false) }
+                } else {
+                    pendingPurchasePlanId = null
+                    _state.update {
+                        it.copy(
+                            isLoading = false,
+                            errorMessage = when (launchResult.responseCode) {
+                                BillingClient.BillingResponseCode.ITEM_ALREADY_OWNED -> {
+                                    scope.launch { refreshPurchases(showFeedback = true) }
+                                    null
+                                }
+                                BillingClient.BillingResponseCode.USER_CANCELED -> null
+                                BillingClient.BillingResponseCode.BILLING_UNAVAILABLE ->
+                                    "Google Play Billing is unavailable on this device."
+                                else ->
+                                    "Checkout could not start (code ${launchResult.responseCode})."
+                            }
+                        )
+                    }
+                }
+            }
+        }
+    }
+
     @Volatile
     private var pendingPurchasePlanId: String? = null
 
@@ -343,19 +479,23 @@ class BillingManager(context: Context) : PurchasesUpdatedListener {
                 if (purchases.isNullOrEmpty()) return
                 scope.launch {
                     var grantedAny = false
+                    var grantedLifetime = false
                     var pendingAny = false
                     val planId = pendingPurchasePlanId
                     pendingPurchasePlanId = null
 
                     for (purchase in purchases) {
-                        if (!purchase.products.contains(SubscriptionEntitlements.PRO_SUBSCRIPTION_ID)) continue
+                        val isSub = purchase.products.contains(SubscriptionEntitlements.PRO_SUBSCRIPTION_ID)
+                        val isLifetime = purchase.products.contains(SubscriptionEntitlements.PRO_LIFETIME_PRODUCT_ID)
+                        if (!isSub && !isLifetime) continue
                         when (purchase.purchaseState) {
                             Purchase.PurchaseState.PURCHASED -> {
-                                if (purchase.isSuspended) continue
+                                if (isSub && !isLifetime && purchase.isSuspended) continue
                                 if (!purchase.isAcknowledged) {
                                     acknowledgePurchase(purchase)
                                 }
                                 grantedAny = true
+                                if (isLifetime) grantedLifetime = true
                             }
                             Purchase.PurchaseState.PENDING -> {
                                 pendingAny = true
@@ -365,15 +505,24 @@ class BillingManager(context: Context) : PurchasesUpdatedListener {
                     }
 
                     if (grantedAny) {
-                        cache.saveVerifiedState(true, planId)
+                        val resolvedPlanId = if (grantedLifetime) {
+                            SubscriptionEntitlements.PLAN_LIFETIME
+                        } else {
+                            planId
+                        }
+                        cache.saveVerifiedState(true, resolvedPlanId)
                         _state.update {
                             it.copy(
                                 isPro = true,
-                                activeBasePlanId = planId ?: it.activeBasePlanId,
+                                activeBasePlanId = resolvedPlanId ?: it.activeBasePlanId,
                                 isUsingOfflineCache = false,
                                 isSuspended = false,
                                 isLoading = false,
-                                statusMessage = "Welcome to Zero-Trace Pro!",
+                                statusMessage = if (grantedLifetime) {
+                                    "Welcome to Zero-Trace Pro Lifetime!"
+                                } else {
+                                    "Welcome to Zero-Trace Pro!"
+                                },
                                 errorMessage = null
                             )
                         }
@@ -462,6 +611,24 @@ class BillingManager(context: Context) : PurchasesUpdatedListener {
             trialPeriodLabel = freePhase?.let { SubscriptionEntitlements.formatIsoPeriod(it.billingPeriod) },
             priceAmountMicros = recurring.priceAmountMicros,
             priceCurrencyCode = recurring.priceCurrencyCode
+        )
+    }
+
+    /**
+     * Resolves the one-time purchase option for `vault_pro_lifetime` (PBL 9.2+ multi-purchase-option
+     * list with legacy single-offer fallback). Never emits an empty offerToken.
+     */
+    private fun resolveLifetimeOffer(details: ProductDetails): LifetimeOfferInfo? {
+        val multiOffers = details.oneTimePurchaseOfferDetailsList.orEmpty()
+        val chosen = multiOffers.firstOrNull {
+            it.purchaseOptionId == SubscriptionEntitlements.LIFETIME_PURCHASE_OPTION_ID
+        } ?: multiOffers.firstOrNull() ?: details.oneTimePurchaseOfferDetails ?: return null
+
+        return LifetimeOfferInfo(
+            formattedPrice = chosen.formattedPrice,
+            offerToken = chosen.offerToken?.takeIf { it.isNotBlank() },
+            priceAmountMicros = chosen.priceAmountMicros,
+            priceCurrencyCode = chosen.priceCurrencyCode
         )
     }
 }

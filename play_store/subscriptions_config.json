@@ -8,10 +8,10 @@
         "title": "Zero-Trace Pro",
         "description": "Unlock instant RAM video streaming, Turbo Batch 3x encryption, unlimited file sizes, biometrics, Decoy Vault & Calculator Disguise.",
         "benefits": [
-          "Instant on-the-fly chunked video & audio streaming (0 B on disk)",
-          "Turbo Batch: 2 MB buffer, 3x parallel files & background encryption",
-          "Unlimited file sizes (Free capped at 500 MB per file)",
-          "Class 3 Biometric Unlock, Decoy Vault PIN & Calculator Disguise"
+          "Instant RAM video & audio streaming",
+          "Turbo Batch: 3x parallel & background",
+          "Unlimited file & 4K video sizes",
+          "Biometrics, Decoy PIN & stealth icon"
         ]
       }
     ],
@@ -159,9 +159,11 @@
     ]
   },
   "optionalOneTimeProduct": {
-    "status": "not_wired_in_app_yet",
+    "status": "ACTIVE",
     "productId": "vault_pro_lifetime",
+    "purchaseOptionId": "buy-lifetime",
     "title": "Zero-Trace Pro Lifetime",
+    "regions": 174,
     "indiaPrice": { "currencyCode": "INR", "units": "2499", "nanos": 0 },
     "globalUsdPrice": { "currencyCode": "USD", "units": "49", "nanos": 990000000 }
   }

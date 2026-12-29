@@ -79,6 +79,7 @@ class SubscriptionPolicyTest {
         assertEquals("year", SubscriptionEntitlements.formatIsoPeriod("P1Y"))
 
         assertEquals("Free", SubscriptionState(isPro = false).activePlanLabel)
+        assertFalse(SubscriptionState(isPro = false).isLifetimePro)
         assertEquals(
             "Pro • Yearly",
             SubscriptionState(isPro = true, activeBasePlanId = SubscriptionEntitlements.PLAN_YEARLY).activePlanLabel
@@ -87,6 +88,10 @@ class SubscriptionPolicyTest {
             "Pro • Monthly",
             SubscriptionState(isPro = true, activeBasePlanId = SubscriptionEntitlements.PLAN_MONTHLY).activePlanLabel
         )
+        val lifetimeState = SubscriptionState(isPro = true, activeBasePlanId = SubscriptionEntitlements.PLAN_LIFETIME)
+        assertEquals("Pro • Lifetime", lifetimeState.activePlanLabel)
+        assertTrue(lifetimeState.isLifetimePro)
+        assertFalse(SubscriptionState(isPro = true, activeBasePlanId = SubscriptionEntitlements.PLAN_YEARLY).isLifetimePro)
     }
 
     @Test

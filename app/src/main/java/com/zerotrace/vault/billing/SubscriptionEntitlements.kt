@@ -15,6 +15,9 @@ object SubscriptionEntitlements {
     const val PRO_SUBSCRIPTION_ID = "vault_pro_subscription"
     const val PLAN_MONTHLY = "monthly-plan"
     const val PLAN_YEARLY = "yearly-plan"
+    const val PRO_LIFETIME_PRODUCT_ID = "vault_pro_lifetime"
+    const val LIFETIME_PURCHASE_OPTION_ID = "buy-lifetime"
+    const val PLAN_LIFETIME = "lifetime"
 
     const val FREE_MAX_FILE_BYTES = 500L * 1024L * 1024L // 500 MiB per file/video on Free tier
     val OFFLINE_GRACE_MS: Long = TimeUnit.DAYS.toMillis(7)
@@ -102,6 +105,13 @@ data class PlanOfferInfo(
         get() = SubscriptionEntitlements.formatIsoPeriod(billingPeriodIso)
 }
 
+data class LifetimeOfferInfo(
+    val formattedPrice: String,
+    val offerToken: String? = null,
+    val priceAmountMicros: Long = 0L,
+    val priceCurrencyCode: String = ""
+)
+
 data class SubscriptionState(
     val isPro: Boolean = false,
     val activeBasePlanId: String? = null,
@@ -112,13 +122,18 @@ data class SubscriptionState(
     val isLoading: Boolean = false,
     val monthlyPlan: PlanOfferInfo? = null,
     val yearlyPlan: PlanOfferInfo? = null,
+    val lifetimePlan: LifetimeOfferInfo? = null,
     val unfetchedStatusCode: Int? = null,
     val statusMessage: String? = null,
     val errorMessage: String? = null
 ) {
+    val isLifetimePro: Boolean
+        get() = isPro && activeBasePlanId == SubscriptionEntitlements.PLAN_LIFETIME
+
     val activePlanLabel: String
         get() = when {
             !isPro -> "Free"
+            activeBasePlanId == SubscriptionEntitlements.PLAN_LIFETIME -> "Pro • Lifetime"
             activeBasePlanId == SubscriptionEntitlements.PLAN_YEARLY -> "Pro • Yearly"
             activeBasePlanId == SubscriptionEntitlements.PLAN_MONTHLY -> "Pro • Monthly"
             else -> "Pro Active"

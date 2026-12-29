@@ -93,8 +93,15 @@ fun ProPaywallScreen(
 
     val yearlyOffer = subState.yearlyPlan
     val monthlyOffer = subState.monthlyPlan
-    val selectedOffer = if (selectedPlanId == SubscriptionEntitlements.PLAN_YEARLY) yearlyOffer else monthlyOffer
-    val hasLiveTrial = selectedOffer?.hasFreeTrial == true
+    val lifetimeOffer = subState.lifetimePlan
+    val isLifetimeSelected = selectedPlanId == SubscriptionEntitlements.PLAN_LIFETIME
+    val selectedSubOffer = when (selectedPlanId) {
+        SubscriptionEntitlements.PLAN_YEARLY -> yearlyOffer
+        SubscriptionEntitlements.PLAN_MONTHLY -> monthlyOffer
+        else -> null
+    }
+    val hasLiveTrial = selectedSubOffer?.hasFreeTrial == true
+    val isSelectedOfferAvailable = if (isLifetimeSelected) lifetimeOffer != null else selectedSubOffer != null
     val yearlySavingsPct = SubscriptionEntitlements.computeYearlySavingsPercent(monthlyOffer, yearlyOffer)
 
     val fallbackLabel = if (subState.offersLoaded) {
@@ -106,6 +113,7 @@ fun ProPaywallScreen(
         ?: fallbackLabel
     val monthlyPriceLabel = monthlyOffer?.let { "${it.formattedRecurringPrice} / ${it.cycleLabel}" }
         ?: fallbackLabel
+    val lifetimePriceLabel = lifetimeOffer?.formattedPrice ?: fallbackLabel
 
     Scaffold(
         modifier = Modifier.fillMaxSize(),
@@ -298,39 +306,44 @@ fun ProPaywallScreen(
                     ) {
                         StatusPill(subState.activePlanLabel, MaterialTheme.colorScheme.secondary, showDot = true)
                         Text(
-                            text = if (subState.isUsingOfflineCache) {
-                                "Verified offline cache active (7-day grace window)."
-                            } else {
-                                "All Pro features are unlocked on this device."
+                            text = when {
+                                subState.isUsingOfflineCache ->
+                                    "Verified offline cache active (7-day grace window)."
+                                subState.isLifetimePro ->
+                                    "Lifetime Pro is permanently unlocked on this Google Play account."
+                                else ->
+                                    "All Pro features are unlocked on this device."
                             },
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             textAlign = TextAlign.Center
                         )
-                        OutlinedButton(
-                            onClick = {
-                                val intent = Intent(
-                                    Intent.ACTION_VIEW,
-                                    Uri.parse(SubscriptionEntitlements.manageSubscriptionsUrl(context.packageName))
-                                )
-                                runCatching { context.startActivity(intent) }
+                        if (!subState.isLifetimePro) {
+                            OutlinedButton(
+                                onClick = {
+                                    val intent = Intent(
+                                        Intent.ACTION_VIEW,
+                                        Uri.parse(SubscriptionEntitlements.manageSubscriptionsUrl(context.packageName))
+                                    )
+                                    runCatching { context.startActivity(intent) }
+                                }
+                            ) {
+                                Icon(Icons.Rounded.OpenInNew, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("Manage Subscription on Play")
                             }
-                        ) {
-                            Icon(Icons.Rounded.OpenInNew, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text("Manage Subscription on Play")
                         }
                     }
                 }
             } else {
-                if (subState.offersLoaded && yearlyOffer == null && monthlyOffer == null) {
+                if (subState.offersLoaded && yearlyOffer == null && monthlyOffer == null && lifetimeOffer == null) {
                     VaultCard(
                         modifier = Modifier.fillMaxWidth(),
                         containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f)
                     ) {
                         val codeHint = subState.unfetchedStatusCode?.let { " (code $it)" } ?: ""
                         Text(
-                            text = "Subscription plans are currently unavailable from Google Play$codeHint. Please check your connection or try again shortly.",
+                            text = "Pro plans are currently unavailable from Google Play$codeHint. Please check your connection or try again shortly.",
                             style = CryptoBadgeTextStyle,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.padding(10.dp)
@@ -367,13 +380,26 @@ fun ProPaywallScreen(
                     onClick = { selectedPlanId = SubscriptionEntitlements.PLAN_MONTHLY }
                 )
 
+                PlanOptionCard(
+                    title = "Lifetime Unlock",
+                    badge = "ONE-TIME",
+                    price = lifetimePriceLabel,
+                    subtitle = "Pay once • Forever Pro • No renewal",
+                    selected = isLifetimeSelected,
+                    onClick = { selectedPlanId = SubscriptionEntitlements.PLAN_LIFETIME }
+                )
+
                 Button(
                     onClick = {
                         context.findActivity()?.let { activity ->
-                            billingManager.launchSubscriptionFlow(activity, selectedPlanId)
+                            if (isLifetimeSelected) {
+                                billingManager.launchLifetimeFlow(activity)
+                            } else {
+                                billingManager.launchSubscriptionFlow(activity, selectedPlanId)
+                            }
                         }
                     },
-                    enabled = !subState.isLoading && selectedOffer != null,
+                    enabled = !subState.isLoading && isSelectedOfferAvailable,
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(48.dp),
@@ -391,10 +417,11 @@ fun ProPaywallScreen(
                         )
                     } else {
                         val ctaText = when {
-                            selectedOffer == null && !subState.offersLoaded -> "Loading Google Play Plans…"
-                            selectedOffer == null -> "Plans Not Yet Available"
-                            hasLiveTrial && selectedOffer.trialPeriodLabel != null ->
-                                "Start ${selectedOffer.trialPeriodLabel} Free Trial"
+                            !isSelectedOfferAvailable && !subState.offersLoaded -> "Loading Google Play Plans…"
+                            !isSelectedOfferAvailable -> "Plan Not Yet Available"
+                            isLifetimeSelected -> "Unlock Pro Lifetime"
+                            hasLiveTrial && selectedSubOffer?.trialPeriodLabel != null ->
+                                "Start ${selectedSubOffer.trialPeriodLabel} Free Trial"
                             else ->
                                 "Continue with ${if (selectedPlanId == SubscriptionEntitlements.PLAN_YEARLY) "Yearly" else "Monthly"} Pro"
                         }
@@ -404,7 +431,7 @@ fun ProPaywallScreen(
 
                 // Required Google Play subscription auto-renewal & pricing disclosure
                 Text(
-                    text = "Payment is charged to your Google Play account. Subscriptions auto-renew unless canceled at least 24 hours before the end of the current period in Google Play > Payments & subscriptions. Exact localized price and trial eligibility are shown by Google Play before confirmation. Your Google Play billing account is independent from any cloud storage account.",
+                    text = "Payment is charged to your Google Play account. Monthly & Yearly subscriptions auto-renew unless canceled at least 24 hours before the end of the current period in Google Play > Payments & subscriptions. Lifetime Unlock is a single one-time purchase with no renewal. Exact localized price and trial eligibility are shown by Google Play before confirmation. Your Google Play billing account is independent from any cloud storage account.",
                     style = CryptoBadgeTextStyle,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     textAlign = TextAlign.Center,
