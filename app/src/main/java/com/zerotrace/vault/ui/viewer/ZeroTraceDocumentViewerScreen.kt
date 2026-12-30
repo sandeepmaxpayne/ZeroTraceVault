@@ -182,9 +182,9 @@ fun ZeroTraceDocumentViewerScreen(
     }
 
     LaunchedEffect(item.id, item.source) {
-        if (meta.plainSize > DocumentPreviewSupport.maxPreviewBytes()) {
+        if (header.plainSize > DocumentPreviewSupport.maxPreviewBytes()) {
             state = ViewerState.Error(
-                "File is ${formatBytes(meta.plainSize)} — exceeds the 20 MB in-app preview limit. " +
+                "File is ${formatBytes(header.plainSize)} — exceeds the 20 MB in-app preview limit. " +
                     "Use Extract from the Vault menu to save it."
             )
             return@LaunchedEffect
@@ -206,9 +206,9 @@ fun ZeroTraceDocumentViewerScreen(
                         ?: return@withContext ViewerState.Error("${item.source.label} is not connected.")
                 }
 
-                val out = ByteArrayOutputStream(meta.plainSize.toInt().coerceIn(256, 20 * 1024 * 1024))
+                val out = ByteArrayOutputStream(header.plainSize.toInt().coerceIn(256, 20 * 1024 * 1024))
                 val reader = EncvExtractor.RangeReader { s, e -> provider.readByteRange(item.id, s, e) }
-                EncvExtractor.extractSingleFile(header, vmk, reader, out)
+                EncvExtractor.extractPlainRange(header, vmk, reader, 0L, header.plainSize, out)
                 plainBytes = out.toByteArray()
 
                 when (previewKind) {
@@ -273,7 +273,7 @@ fun ZeroTraceDocumentViewerScreen(
                             overflow = TextOverflow.Ellipsis
                         )
                         Text(
-                            text = "${previewKind.name} • ${formatBytes(meta.plainSize)} • Zero-Trace",
+                            text = "${previewKind.name} • ${formatBytes(header.plainSize)} • Zero-Trace",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             maxLines = 1

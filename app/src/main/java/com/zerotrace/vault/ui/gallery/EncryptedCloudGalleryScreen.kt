@@ -105,6 +105,7 @@ import com.zerotrace.vault.ui.components.VaultCard
 import com.zerotrace.vault.ui.components.formatBytes
 import com.zerotrace.vault.ui.components.formatDuration
 import com.zerotrace.vault.ui.theme.CryptoBadgeTextStyle
+import com.zerotrace.vault.ui.viewer.DocumentPreviewSupport
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -125,6 +126,7 @@ fun EncryptedCloudGalleryScreen(
     onRequestProUpgrade: (reason: String?) -> Unit = {},
     onOpenCloudSettings: () -> Unit = {},
     onPlayMedia: (VaultItemDescriptor) -> Unit,
+    onPreviewDocument: (VaultItemDescriptor) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
