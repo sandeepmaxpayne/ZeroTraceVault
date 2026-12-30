@@ -122,6 +122,8 @@ fun EncryptedCloudGalleryScreen(
     refreshToken: Int,
     keyManager: VaultKeyManager,
     cloudRepository: CloudVaultRepository,
+    selectedSource: StorageSourceType = StorageSourceType.LOCAL_VAULT,
+    onSelectedSourceChange: (StorageSourceType) -> Unit = {},
     isPro: Boolean = false,
     onRequestProUpgrade: (reason: String?) -> Unit = {},
     onOpenCloudSettings: () -> Unit = {},
@@ -135,7 +137,6 @@ fun EncryptedCloudGalleryScreen(
     val privacyBlur by VaultSessionManager.privacyBlurEnabled.collectAsState()
     val cloudCfg by cloudRepository.cloudStore.config.collectAsState()
 
-    var selectedSource by remember { mutableStateOf(StorageSourceType.LOCAL_VAULT) }
     var isGridView by remember { mutableStateOf(true) }
     var items by remember { mutableStateOf<List<VaultItemDescriptor>>(emptyList()) }
     var isLoading by remember { mutableStateOf(false) }
@@ -437,7 +438,7 @@ fun EncryptedCloudGalleryScreen(
                     }.getOrElse { Triple("Import failed: ${it.message}", null, false) }
                 }
                 statusMessage = msg
-                selectedSource = StorageSourceType.LOCAL_VAULT
+                onSelectedSourceChange(StorageSourceType.LOCAL_VAULT)
                 val refreshed = reload()
                 if (needsFooterUnlock && importedName != null) {
                     refreshed.firstOrNull { it.id == importedName }?.let { importedItem ->
@@ -530,7 +531,7 @@ fun EncryptedCloudGalleryScreen(
                 StorageSourceType.entries.forEach { src ->
                     FilterChip(
                         selected = selectedSource == src,
-                        onClick = { selectedSource = src },
+                        onClick = { onSelectedSourceChange(src) },
                         label = { Text(src.label, style = CryptoBadgeTextStyle, maxLines = 1) },
                         modifier = Modifier.height(30.dp),
                         colors = FilterChipDefaults.filterChipColors(

@@ -59,6 +59,7 @@ import com.zerotrace.vault.core.crypto.AesGcmGpuEngine
 import com.zerotrace.vault.core.crypto.VaultKeyManager
 import com.zerotrace.vault.core.security.VaultSessionManager
 import com.zerotrace.vault.data.drive.CloudVaultRepository
+import com.zerotrace.vault.data.drive.StorageSourceType
 import com.zerotrace.vault.data.drive.VaultItemDescriptor
 import com.zerotrace.vault.data.prefs.VaultPreferences
 import com.zerotrace.vault.data.prefs.VaultSettings
@@ -163,6 +164,7 @@ private fun ZeroTraceVaultRoot(
         mutableStateOf(!settings.calculatorDisguiseEnabled)
     }
     var activeTab by remember { mutableIntStateOf(0) } // 0 = Encrypt (compact Light default), 1 = Vault Gallery
+    var selectedVaultSource by remember { mutableStateOf(StorageSourceType.LOCAL_VAULT) }
     var galleryRefresh by remember { mutableIntStateOf(0) }
     var playingItem by remember { mutableStateOf<VaultItemDescriptor?>(null) }
     var previewingItem by remember { mutableStateOf<VaultItemDescriptor?>(null) }
@@ -389,6 +391,8 @@ private fun ZeroTraceVaultRoot(
                         refreshToken = galleryRefresh,
                         keyManager = keyManager,
                         cloudRepository = cloudRepository,
+                        selectedSource = selectedVaultSource,
+                        onSelectedSourceChange = { selectedVaultSource = it },
                         isPro = isPro,
                         onRequestProUpgrade = openPaywall,
                         onOpenCloudSettings = { showSettings = true },
