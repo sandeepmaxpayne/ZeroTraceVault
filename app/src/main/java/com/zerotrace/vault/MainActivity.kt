@@ -72,6 +72,7 @@ import com.zerotrace.vault.ui.theme.CryptoBadgeTextStyle
 import com.zerotrace.vault.ui.theme.ZeroTraceVaultTheme
 import com.zerotrace.vault.ui.unlock.CalculatorDisguiseScreen
 import com.zerotrace.vault.ui.unlock.VaultUnlockScreen
+import com.zerotrace.vault.ui.viewer.ZeroTraceDocumentViewerScreen
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
@@ -163,6 +164,7 @@ private fun ZeroTraceVaultRoot(
     var activeTab by remember { mutableIntStateOf(0) } // 0 = Encrypt (compact Light default), 1 = Vault Gallery
     var galleryRefresh by remember { mutableIntStateOf(0) }
     var playingItem by remember { mutableStateOf<VaultItemDescriptor?>(null) }
+    var previewingItem by remember { mutableStateOf<VaultItemDescriptor?>(null) }
     var showSettings by remember { mutableStateOf(false) }
     var showPaywall by remember { mutableStateOf(false) }
     var paywallReason by remember { mutableStateOf<String?>(null) }
@@ -212,6 +214,21 @@ private fun ZeroTraceVaultRoot(
             onClose = { playingItem = null },
             onPanicLock = {
                 playingItem = null
+                VaultSessionManager.panicLock()
+                if (settings.calculatorDisguiseEnabled) calcRevealed = false
+            }
+        )
+        return
+    }
+
+    previewingItem?.let { doc ->
+        BackHandler { previewingItem = null }
+        ZeroTraceDocumentViewerScreen(
+            item = doc,
+            cloudRepository = cloudRepository,
+            onClose = { previewingItem = null },
+            onPanicLock = {
+                previewingItem = null
                 VaultSessionManager.panicLock()
                 if (settings.calculatorDisguiseEnabled) calcRevealed = false
             }
@@ -374,7 +391,8 @@ private fun ZeroTraceVaultRoot(
                         isPro = isPro,
                         onRequestProUpgrade = openPaywall,
                         onOpenCloudSettings = { showSettings = true },
-                        onPlayMedia = { item -> playingItem = item }
+                        onPlayMedia = { item -> playingItem = item },
+                        onPreviewDocument = { item -> previewingItem = item }
                     )
                 }
             }

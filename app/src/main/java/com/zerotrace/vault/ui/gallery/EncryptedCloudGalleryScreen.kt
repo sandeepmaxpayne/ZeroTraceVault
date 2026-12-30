@@ -495,6 +495,9 @@ fun EncryptedCloudGalleryScreen(
                     streamingGateItem = item
                 }
             }
+            DocumentPreviewSupport.isPreviewable(meta.mimeType, meta.originalName) -> {
+                onPreviewDocument(item)
+            }
             else -> {
                 pendingSingleExtract = Triple(item, null, null)
                 saveSingleLauncher.launch(meta.originalName)
