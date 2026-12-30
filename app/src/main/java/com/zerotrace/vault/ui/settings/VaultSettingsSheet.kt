@@ -96,6 +96,7 @@ fun VaultSettingsDialog(
     // Google Drive state
     var driveFolderInput by remember(cloudCfg.driveFolderName) { mutableStateOf(cloudCfg.driveFolderName) }
     var driveStatusMsg by remember { mutableStateOf<String?>(null) }
+    var driveStatusIsError by remember { mutableStateOf(false) }
     var driveBusy by remember { mutableStateOf(false) }
 
     // WebDAV / S3 state
@@ -115,26 +116,29 @@ fun VaultSettingsDialog(
     val driveConsentLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.StartIntentSenderForResult()
     ) { result ->
-        if (result.resultCode != Activity.RESULT_OK) {
-            driveBusy = false
-            driveStatusMsg = "Google Drive consent canceled."
-            return@rememberLauncherForActivityResult
-        }
+        val act = context.findActivity() ?: context
         scope.launch {
-            val outcome = cloudRepository.driveAuth.handleConsentResult(context, result.data)
+            val outcome = cloudRepository.driveAuth.handleConsentResult(act, result.resultCode, result.data)
             when (outcome) {
                 is DriveAuthOutcome.Authorized -> {
                     val sanitized = CloudPathHelper.sanitizeFolderName(driveFolderInput)
                     cloudRepository.cloudStore.update {
                         it.copy(driveConnected = true, driveFolderName = sanitized, driveFolderId = null)
                     }
-                    val testMsg = runCatching {
+                    val testRes = runCatching {
                         cloudRepository.createDriveClient(outcome.accessToken).testConnection()
-                    }.getOrElse { "Authorized, folder check failed: ${it.message}" }
-                    driveStatusMsg = testMsg
+                    }
+                    driveStatusIsError = testRes.isFailure
+                    driveStatusMsg = testRes.getOrElse { "Authorized, folder check failed: ${it.message}" }
                 }
-                is DriveAuthOutcome.Failed -> driveStatusMsg = outcome.message
-                is DriveAuthOutcome.ResolutionRequired -> driveStatusMsg = "Additional consent required."
+                is DriveAuthOutcome.Failed -> {
+                    driveStatusIsError = true
+                    driveStatusMsg = outcome.message
+                }
+                is DriveAuthOutcome.ResolutionRequired -> {
+                    driveStatusIsError = true
+                    driveStatusMsg = "Additional consent required."
+                }
             }
             driveBusy = false
         }
@@ -262,6 +266,7 @@ fun VaultSettingsDialog(
                                 onClick = {
                                     driveBusy = true
                                     driveStatusMsg = null
+                                    driveStatusIsError = false
                                     val sanitized = CloudPathHelper.sanitizeFolderName(driveFolderInput)
                                     scope.launch {
                                         cloudRepository.cloudStore.update {
@@ -274,17 +279,26 @@ fun VaultSettingsDialog(
                                         when (val out = cloudRepository.driveAuth.authorize(act)) {
                                             is DriveAuthOutcome.Authorized -> {
                                                 cloudRepository.cloudStore.update { it.copy(driveConnected = true) }
-                                                driveStatusMsg = runCatching {
+                                                val testRes = runCatching {
                                                     cloudRepository.createDriveClient(out.accessToken).testConnection()
-                                                }.getOrElse { "Error: ${it.message}" }
+                                                }
+                                                driveStatusIsError = testRes.isFailure
+                                                driveStatusMsg = testRes.getOrElse { "Error: ${it.message}" }
                                                 driveBusy = false
                                             }
                                             is DriveAuthOutcome.ResolutionRequired -> {
-                                                driveConsentLauncher.launch(
-                                                    IntentSenderRequest.Builder(out.pendingIntent.intentSender).build()
-                                                )
+                                                try {
+                                                    driveConsentLauncher.launch(
+                                                        IntentSenderRequest.Builder(out.pendingIntent.intentSender).build()
+                                                    )
+                                                } catch (t: Throwable) {
+                                                    driveStatusIsError = true
+                                                    driveStatusMsg = "Failed to open Google consent: ${t.message}"
+                                                    driveBusy = false
+                                                }
                                             }
                                             is DriveAuthOutcome.Failed -> {
+                                                driveStatusIsError = true
                                                 driveStatusMsg = out.message
                                                 driveBusy = false
                                             }
@@ -304,6 +318,7 @@ fun VaultSettingsDialog(
                                         driveBusy = true
                                         scope.launch {
                                             cloudRepository.driveAuth.disconnect()
+                                            driveStatusIsError = false
                                             driveStatusMsg = "Google Drive disconnected and token cleared."
                                             driveBusy = false
                                         }
@@ -314,7 +329,11 @@ fun VaultSettingsDialog(
                             }
                         }
                         driveStatusMsg?.let {
-                            Text(it, style = CryptoBadgeTextStyle, color = MaterialTheme.colorScheme.secondary)
+                            Text(
+                                text = it,
+                                style = CryptoBadgeTextStyle,
+                                color = if (driveStatusIsError) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.secondary
+                            )
                         }
                     }
                 }
