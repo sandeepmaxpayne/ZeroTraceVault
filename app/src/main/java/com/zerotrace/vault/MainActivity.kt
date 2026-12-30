@@ -48,9 +48,11 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.zIndex
 import com.zerotrace.vault.billing.BillingManager
 import com.zerotrace.vault.core.crypto.AesGcmGpuEngine
 import com.zerotrace.vault.core.crypto.VaultKeyManager
@@ -337,7 +339,14 @@ private fun ZeroTraceVaultRoot(
                 .fillMaxSize()
                 .padding(innerPadding)
         ) {
-            if (activeTab == 0) {
+            // Keep Encrypt screen composed across tab switches so active encryption
+            // and Google Drive / WebDAV / S3 uploads never cancel or lose progress.
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .graphicsLayer { alpha = if (activeTab == 0) 1f else 0f }
+                    .zIndex(if (activeTab == 0) 1f else 0f)
+            ) {
                 CompactEncryptScreen(
                     settings = settings,
                     keyManager = keyManager,
@@ -350,16 +359,24 @@ private fun ZeroTraceVaultRoot(
                     onOpenCloudSettings = { showSettings = true },
                     onEncryptionCompleted = { galleryRefresh++ }
                 )
-            } else {
-                EncryptedCloudGalleryScreen(
-                    refreshToken = galleryRefresh,
-                    keyManager = keyManager,
-                    cloudRepository = cloudRepository,
-                    isPro = isPro,
-                    onRequestProUpgrade = openPaywall,
-                    onOpenCloudSettings = { showSettings = true },
-                    onPlayMedia = { item -> playingItem = item }
-                )
+            }
+            if (activeTab == 1) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(MaterialTheme.colorScheme.background)
+                        .zIndex(2f)
+                ) {
+                    EncryptedCloudGalleryScreen(
+                        refreshToken = galleryRefresh,
+                        keyManager = keyManager,
+                        cloudRepository = cloudRepository,
+                        isPro = isPro,
+                        onRequestProUpgrade = openPaywall,
+                        onOpenCloudSettings = { showSettings = true },
+                        onPlayMedia = { item -> playingItem = item }
+                    )
+                }
             }
         }
     }
