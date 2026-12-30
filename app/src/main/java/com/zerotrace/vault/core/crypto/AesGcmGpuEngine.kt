@@ -26,6 +26,8 @@ object AesGcmGpuEngine {
     private const val GCM_TAG_BITS = 128
     private const val GCM_TAG_BYTES = 16
     private const val MIN_GPU_BATCH_BYTES = 32 * 1024 // Skip GPU launch overhead for tiny metadata headers
+    internal const val CPU_SLOWDOWN_THRESHOLD_MBPS = 65.0
+    internal const val CPU_SLOWDOWN_CONSECUTIVE_CHUNKS = 2
 
     private val _telemetry = MutableStateFlow(EngineTelemetry())
     val telemetry: StateFlow<EngineTelemetry> = _telemetry.asStateFlow()
@@ -34,14 +36,27 @@ object AesGcmGpuEngine {
     private var currentBackend: ComputeBackend = ComputeBackend.CPU_FALLBACK
 
     @Volatile
-    private var preference: ComputePreference = ComputePreference.AUTO_GPU_PRIMARY
+    private var gpuStandbyBackend: ComputeBackend = ComputeBackend.CPU_FALLBACK
+
+    @Volatile
+    private var gpuStandbyDeviceName: String = ""
+
+    @Volatile
+    private var preference: ComputePreference = ComputePreference.AUTO_CPU_TO_GPU
 
     private val fallbackCounter = AtomicInteger(0)
+    private val consecutiveSlowCpuChunks = AtomicInteger(0)
     private val initLock = Any()
 
     fun initialize(preferred: ComputePreference = preference): EngineTelemetry {
         synchronized(initLock) {
             preference = preferred
+            consecutiveSlowCpuChunks.set(0)
+            gpuStandbyBackend = ComputeBackend.CPU_FALLBACK
+            gpuStandbyDeviceName = ""
+
+            val cores = Runtime.getRuntime().availableProcessors().coerceAtLeast(1)
+
             if (preferred == ComputePreference.FORCE_CPU) {
                 if (NativeGpuBridge.isLoaded) {
                     runCatching { NativeGpuBridge.nativeReleaseGpu() }
@@ -50,8 +65,8 @@ object AesGcmGpuEngine {
                 val cpuOk = verifyCpuSelfTest()
                 val info = EngineTelemetry(
                     activeBackend = ComputeBackend.CPU_FALLBACK,
-                    deviceName = "CPU (${Runtime.getRuntime().availableProcessors()} cores • AES-GCM)",
-                    fallbackReason = "CPU mode selected in Settings",
+                    deviceName = "CPU ($cores cores • AES-GCM)",
+                    fallbackReason = "CPU-only mode selected in Settings",
                     selfTestPassed = cpuOk,
                     gpuFallbackCount = fallbackCounter.get()
                 )
@@ -59,13 +74,14 @@ object AesGcmGpuEngine {
                 return info
             }
 
+            val cpuOk = verifyCpuSelfTest()
+
             if (!NativeGpuBridge.isLoaded) {
                 currentBackend = ComputeBackend.CPU_FALLBACK
-                val cpuOk = verifyCpuSelfTest()
                 val info = EngineTelemetry(
                     activeBackend = ComputeBackend.CPU_FALLBACK,
-                    deviceName = "CPU (${Runtime.getRuntime().availableProcessors()} cores • JCA)",
-                    fallbackReason = "Native GPU library unavailable (${NativeGpuBridge.loadError})",
+                    deviceName = "CPU ($cores cores • JCA)",
+                    fallbackReason = "GPU library unavailable — running native CPU AES-GCM",
                     selfTestPassed = cpuOk,
                     gpuFallbackCount = fallbackCounter.get()
                 )
@@ -80,20 +96,42 @@ object AesGcmGpuEngine {
                 ComputeBackend.CPU_FALLBACK.id
             }
 
-            val resolved = ComputeBackend.fromNativeId(nativeId)
+            val resolvedGpu = ComputeBackend.fromNativeId(nativeId)
             val devName = runCatching { NativeGpuBridge.nativeGetDeviceName() }
-                .getOrDefault("CPU (${Runtime.getRuntime().availableProcessors()} cores)")
+                .getOrDefault("CPU ($cores cores)")
             val err = runCatching { NativeGpuBridge.nativeGetLastError() }
                 .getOrDefault("")
                 .ifBlank { null }
 
-            currentBackend = resolved
-            val selfTestOk = if (resolved.isGpu) true else verifyCpuSelfTest()
+            if (preferred == ComputePreference.AUTO_CPU_TO_GPU) {
+                // Start on fastest native CPU (zero GPU dispatch latency); keep GPU pre-warmed for busy-CPU offload
+                currentBackend = ComputeBackend.CPU_FALLBACK
+                gpuStandbyBackend = if (resolvedGpu.isGpu) resolvedGpu else ComputeBackend.CPU_FALLBACK
+                gpuStandbyDeviceName = if (resolvedGpu.isGpu) devName else ""
+                val info = EngineTelemetry(
+                    activeBackend = ComputeBackend.CPU_FALLBACK,
+                    deviceName = "CPU ($cores cores • AES-GCM)",
+                    fallbackReason = if (resolvedGpu.isGpu) {
+                        "Auto CPU → ${resolvedGpu.shortLabel} ready ($devName)"
+                    } else {
+                        "Auto CPU active (${err ?: "GPU compute unavailable"})"
+                    },
+                    selfTestPassed = cpuOk,
+                    gpuFallbackCount = fallbackCounter.get()
+                )
+                _telemetry.value = info
+                return info
+            }
+
+            // Explicit GPU-first modes (AUTO_GPU_PRIMARY, PREFER_VULKAN, PREFER_GLES)
+            currentBackend = resolvedGpu
+            gpuStandbyBackend = if (resolvedGpu.isGpu) resolvedGpu else ComputeBackend.CPU_FALLBACK
+            gpuStandbyDeviceName = if (resolvedGpu.isGpu) devName else ""
             val info = EngineTelemetry(
-                activeBackend = resolved,
-                deviceName = if (resolved.isGpu) devName else "CPU (${Runtime.getRuntime().availableProcessors()} cores • AES-GCM)",
-                fallbackReason = if (resolved.isGpu) null else (err ?: "GPU compute unavailable"),
-                selfTestPassed = selfTestOk,
+                activeBackend = resolvedGpu,
+                deviceName = if (resolvedGpu.isGpu) devName else "CPU ($cores cores • AES-GCM)",
+                fallbackReason = if (resolvedGpu.isGpu) null else (err ?: "GPU compute unavailable"),
+                selfTestPassed = if (resolvedGpu.isGpu) true else cpuOk,
                 gpuFallbackCount = fallbackCounter.get()
             )
             _telemetry.value = info
@@ -108,8 +146,8 @@ object AesGcmGpuEngine {
 
     /**
      * Encrypts [plaintext] with AES-256-GCM returning ciphertext || 16-byte tag.
-     * Uses active GPU compute engine as primary for chunk-sized payloads (>= 32 KB);
-     * transparently falls back to CPU JCA on any failure or absence of GPU.
+     * In default `AUTO_CPU_TO_GPU` mode, uses native hardware CPU first and automatically
+     * offloads subsequent chunks to Vulkan/GLES GPU if CPU throughput drops under heavy load.
      */
     fun encryptGcm(
         key32: ByteArray,
@@ -148,7 +186,14 @@ object AesGcmGpuEngine {
                 handleGpuRuntimeFailure("Runtime GPU encrypt failed; switched to CPU fallback")
             }
         }
-        return CryptOutcome(cpuEncryptGcm(key32, iv12, aad, plaintext), ComputeBackend.CPU_FALLBACK)
+        val t0 = if (allowGpu && plaintext.size >= MIN_GPU_BATCH_BYTES && preference == ComputePreference.AUTO_CPU_TO_GPU) {
+            System.nanoTime()
+        } else 0L
+        val out = cpuEncryptGcm(key32, iv12, aad, plaintext)
+        if (t0 > 0L) {
+            maybeOffloadCpuToGpu(plaintext.size, System.nanoTime() - t0)
+        }
+        return CryptOutcome(out, ComputeBackend.CPU_FALLBACK)
     }
 
     /**
@@ -196,7 +241,48 @@ object AesGcmGpuEngine {
                 handleGpuRuntimeFailure("Runtime GPU decrypt failed; fell back to CPU")
             }
         }
-        return CryptOutcome(cpuDecryptGcm(key32, iv12, aad, ciphertextWithTag), ComputeBackend.CPU_FALLBACK)
+        val t0 = if (allowGpu && ctLen >= MIN_GPU_BATCH_BYTES && preference == ComputePreference.AUTO_CPU_TO_GPU) {
+            System.nanoTime()
+        } else 0L
+        val out = cpuDecryptGcm(key32, iv12, aad, ciphertextWithTag)
+        if (t0 > 0L) {
+            maybeOffloadCpuToGpu(ctLen, System.nanoTime() - t0)
+        }
+        return CryptOutcome(out, ComputeBackend.CPU_FALLBACK)
+    }
+
+    internal fun computeThroughputMBps(bytes: Int, elapsedNanos: Long): Double {
+        if (bytes <= 0 || elapsedNanos <= 0L) return 0.0
+        return (bytes.toDouble() / (1024.0 * 1024.0)) / (elapsedNanos.toDouble() / 1_000_000_000.0)
+    }
+
+    internal fun shouldOffloadCpuToGpu(
+        measuredMBps: Double,
+        consecutiveSlowCount: Int,
+        gpuStandbyReady: Boolean,
+        thresholdMBps: Double = CPU_SLOWDOWN_THRESHOLD_MBPS,
+        requiredSlowChunks: Int = CPU_SLOWDOWN_CONSECUTIVE_CHUNKS
+    ): Boolean = gpuStandbyReady && measuredMBps > 0.0 && measuredMBps < thresholdMBps && consecutiveSlowCount >= requiredSlowChunks
+
+    private fun maybeOffloadCpuToGpu(bytesProcessed: Int, elapsedNanos: Long) {
+        val standby = gpuStandbyBackend
+        if (!standby.isGpu || !NativeGpuBridge.isLoaded) return
+        val mbps = computeThroughputMBps(bytesProcessed, elapsedNanos)
+        if (mbps in 0.001..CPU_SLOWDOWN_THRESHOLD_MBPS) {
+            val count = consecutiveSlowCpuChunks.incrementAndGet()
+            if (shouldOffloadCpuToGpu(mbps, count, standby.isGpu)) {
+                currentBackend = standby
+                consecutiveSlowCpuChunks.set(0)
+                val prev = _telemetry.value
+                _telemetry.value = prev.copy(
+                    activeBackend = standby,
+                    deviceName = gpuStandbyDeviceName.ifBlank { standby.displayLabel },
+                    fallbackReason = "CPU busy (${String.format(java.util.Locale.US, "%.0f", mbps)} MB/s) → offloaded to ${standby.shortLabel}"
+                )
+            }
+        } else {
+            consecutiveSlowCpuChunks.set(0)
+        }
     }
 
     fun recordThroughput(bytesProcessed: Long, elapsedNanos: Long, backendUsed: ComputeBackend) {
@@ -228,36 +314,56 @@ object AesGcmGpuEngine {
         val cpuMBps = (sampleSizeBytes.toDouble() / (1024.0 * 1024.0)) / (cpuElapsed / 1e9)
 
         val active = currentBackend
+        val gpuCandidate = if (active.isGpu) active else gpuStandbyBackend
         var gpuMBps = 0.0
         var parityOk = true
-        var note = "GPU compute unavailable — running multi-core CPU AES-GCM."
+        var note = "GPU compute unavailable — running native CPU AES-GCM."
 
-        if (active.isGpu && NativeGpuBridge.isLoaded) {
+        if (gpuCandidate.isGpu && NativeGpuBridge.isLoaded) {
+            val work = sample.copyOf()
+            val tag = ByteArray(GCM_TAG_BYTES)
             val gpuStart = System.nanoTime()
-            val gpuOut = encryptGcm(key, iv, aad, sample, allowGpu = true)
+            val ok = try {
+                NativeGpuBridge.nativeGpuAes256GcmCrypt(
+                    backendId = gpuCandidate.id,
+                    key32 = key,
+                    iv12 = iv,
+                    aad = aad,
+                    data = work,
+                    outTag16 = tag,
+                    isEncrypt = true
+                )
+            } catch (_: Throwable) {
+                false
+            }
             val gpuElapsed = (System.nanoTime() - gpuStart).coerceAtLeast(1L)
-            if (gpuOut.backendUsed.isGpu) {
+            if (ok) {
+                val combined = ByteArray(work.size + GCM_TAG_BYTES)
+                System.arraycopy(work, 0, combined, 0, work.size)
+                System.arraycopy(tag, 0, combined, work.size, GCM_TAG_BYTES)
                 gpuMBps = (sampleSizeBytes.toDouble() / (1024.0 * 1024.0)) / (gpuElapsed / 1e9)
-                parityOk = cpuCt.contentEquals(gpuOut.bytes)
+                parityOk = cpuCt.contentEquals(combined)
                 note = if (parityOk) {
                     "GPU & CPU outputs match byte-for-byte (NIST AES-256-GCM)."
                 } else {
-                    handleGpuRuntimeFailure("Benchmark parity mismatch — locked to CPU fallback")
-                    "Parity mismatch detected! Safely locked to CPU fallback."
+                    handleGpuRuntimeFailure("Benchmark parity mismatch — locked to CPU")
+                    "Parity mismatch detected! Safely locked to CPU."
                 }
-                RamZeroizer.zero(gpuOut.bytes)
+                RamZeroizer.zero(combined)
             } else {
-                note = "GPU runtime fell back to CPU during benchmark."
+                note = "GPU unavailable during benchmark — CPU stays active."
             }
+            RamZeroizer.zero(work)
+            RamZeroizer.zero(tag)
         }
 
         RamZeroizer.zero(key)
         RamZeroizer.zero(sample)
         RamZeroizer.zero(cpuCt)
 
-        val dev = _telemetry.value.deviceName
+        val dev = gpuStandbyDeviceName.ifBlank { _telemetry.value.deviceName }
         return BenchmarkResult(
-            gpuBackend = active,
+            gpuBackend = gpuCandidate,
             gpuDeviceName = dev,
             gpuMBps = gpuMBps,
             cpuMBps = cpuMBps,
@@ -271,6 +377,8 @@ object AesGcmGpuEngine {
             if (NativeGpuBridge.isLoaded) {
                 runCatching { NativeGpuBridge.nativeReleaseGpu() }
             }
+            gpuStandbyBackend = ComputeBackend.CPU_FALLBACK
+            gpuStandbyDeviceName = ""
         }
     }
 
@@ -278,6 +386,7 @@ object AesGcmGpuEngine {
         fallbackCounter.incrementAndGet()
         val prev = _telemetry.value
         currentBackend = ComputeBackend.CPU_FALLBACK
+        gpuStandbyBackend = ComputeBackend.CPU_FALLBACK
         _telemetry.value = prev.copy(
             activeBackend = ComputeBackend.CPU_FALLBACK,
             fallbackReason = reason,

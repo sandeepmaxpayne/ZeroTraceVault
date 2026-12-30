@@ -566,7 +566,16 @@ fun CompactEncryptScreen(
                         Column {
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Text(
-                                    text = if (telemetry.activeBackend.isGpu) "GPU Primary Active" else "CPU Fallback Active",
+                                    text = when {
+                                        telemetry.activeBackend.isGpu && settings.computePreference == com.zerotrace.vault.core.crypto.ComputePreference.AUTO_CPU_TO_GPU ->
+                                            "GPU Offload Active"
+                                        telemetry.activeBackend.isGpu ->
+                                            "GPU Primary Active"
+                                        settings.computePreference == com.zerotrace.vault.core.crypto.ComputePreference.AUTO_CPU_TO_GPU ->
+                                            "Auto CPU → GPU Ready"
+                                        else ->
+                                            "CPU Hardware Active"
+                                    },
                                     style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
                                     color = MaterialTheme.colorScheme.onSurface
                                 )

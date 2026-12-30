@@ -16,7 +16,7 @@ private val Context.vaultDataStore by preferencesDataStore(name = "zerotrace_set
 data class VaultSettings(
     // User explicitly requested a compact Light design as default; Dark OLED toggle preserved per Blueprint v4!
     val darkMode: Boolean = false,
-    val computePreference: ComputePreference = ComputePreference.AUTO_GPU_PRIMARY,
+    val computePreference: ComputePreference = ComputePreference.AUTO_CPU_TO_GPU,
     val encryptionSpeedMode: EncryptionSpeedMode = EncryptionSpeedMode.HARDWARE_FAST,
     val autoLockTimeoutSeconds: Int = 60,
     val panicSensorsEnabled: Boolean = true,
@@ -43,8 +43,8 @@ class VaultPreferences(private val context: Context) {
 
     val settingsFlow: Flow<VaultSettings> = context.vaultDataStore.data.map { p ->
         val compute = runCatching {
-            ComputePreference.valueOf(p[Keys.COMPUTE_PREF] ?: ComputePreference.AUTO_GPU_PRIMARY.name)
-        }.getOrDefault(ComputePreference.AUTO_GPU_PRIMARY)
+            ComputePreference.valueOf(p[Keys.COMPUTE_PREF] ?: ComputePreference.AUTO_CPU_TO_GPU.name)
+        }.getOrDefault(ComputePreference.AUTO_CPU_TO_GPU)
         val speedMode = runCatching {
             EncryptionSpeedMode.valueOf(p[Keys.SPEED_MODE] ?: EncryptionSpeedMode.HARDWARE_FAST.name)
         }.getOrDefault(EncryptionSpeedMode.HARDWARE_FAST)

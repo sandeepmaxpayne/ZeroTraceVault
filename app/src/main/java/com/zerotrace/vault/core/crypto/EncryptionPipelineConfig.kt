@@ -3,8 +3,8 @@ package com.zerotrace.vault.core.crypto
 /**
  * Honest encryption pipeline performance modes (Subscription Plan v4 Section 4).
  *
- * All modes use full unthrottled AES-256-GCM zero-knowledge encryption (Vulkan/GLES GPU primary
- * with automatic ARM AES-NI / BoringSSL CPU fallback). Tiers strictly tune I/O buffer size,
+ * All modes use full unthrottled AES-256-GCM zero-knowledge encryption (Auto CPU primary
+ * with automatic Vulkan/GLES GPU offload when multitasking slows CPU speed). Tiers strictly tune I/O buffer size,
  * multi-file concurrency, and foreground/background execution.
  */
 enum class EncryptionSpeedMode(

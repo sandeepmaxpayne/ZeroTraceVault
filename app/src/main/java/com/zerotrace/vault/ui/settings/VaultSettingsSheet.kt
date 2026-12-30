@@ -55,6 +55,7 @@ import com.zerotrace.vault.data.prefs.VaultPreferences
 import com.zerotrace.vault.data.prefs.VaultSettings
 import com.zerotrace.vault.ui.components.ComputeEnginePill
 import com.zerotrace.vault.ui.components.LauncherAliasHelper
+import com.zerotrace.vault.ui.components.PrivacyPolicyDialog
 import com.zerotrace.vault.ui.components.SpeedModeSelectorCard
 import com.zerotrace.vault.ui.components.StatusPill
 import com.zerotrace.vault.ui.components.VaultCard
@@ -90,6 +91,7 @@ fun VaultSettingsDialog(
 
     var decoyPin by remember { mutableStateOf("") }
     var decoySavedMsg by remember { mutableStateOf<String?>(null) }
+    var showPrivacyDialog by remember { mutableStateOf(false) }
 
     // Google Drive state
     var driveFolderInput by remember(cloudCfg.driveFolderName) { mutableStateOf(cloudCfg.driveFolderName) }
@@ -530,7 +532,7 @@ fun VaultSettingsDialog(
 
                 HorizontalDivider(color = MaterialTheme.colorScheme.outline, thickness = 0.5.dp)
 
-                // Compute Engine Preference (GPU Primary -> CPU Fallback)
+                // Compute Engine Preference (Available for all tiers: fastest Auto CPU -> GPU on slowdown first)
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -540,9 +542,14 @@ fun VaultSettingsDialog(
                     ComputeEnginePill(backend = telemetry.activeBackend, speedMBps = telemetry.lastThroughputMBps)
                 }
                 Text(
-                    text = telemetry.fallbackReason ?: telemetry.deviceName,
+                    text = "All tiers get full hardware speed. Auto starts on CPU AES-GCM and switches to GPU if multitasking slows CPU speed.",
                     style = CryptoBadgeTextStyle,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Text(
+                    text = telemetry.fallbackReason ?: telemetry.deviceName,
+                    style = CryptoBadgeTextStyle,
+                    color = MaterialTheme.colorScheme.secondary
                 )
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     ComputePreference.entries.forEach { pref ->
@@ -676,10 +683,7 @@ fun VaultSettingsDialog(
                 HorizontalDivider(color = MaterialTheme.colorScheme.outline, thickness = 0.5.dp)
 
                 OutlinedButton(
-                    onClick = {
-                        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(SubscriptionEntitlements.PRIVACY_POLICY_URL))
-                        runCatching { context.startActivity(intent) }
-                    },
+                    onClick = { showPrivacyDialog = true },
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Text("Privacy Policy", style = MaterialTheme.typography.bodySmall)
@@ -690,6 +694,10 @@ fun VaultSettingsDialog(
             TextButton(onClick = onDismiss) { Text("Done") }
         }
     )
+
+    if (showPrivacyDialog) {
+        PrivacyPolicyDialog(onDismiss = { showPrivacyDialog = false })
+    }
 }
 
 @Composable

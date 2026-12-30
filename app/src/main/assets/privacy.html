@@ -1,0 +1,108 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Privacy Policy — Zero-Trace Vault</title>
+  <style>
+    :root {
+      --bg: #F8FAFC;
+      --surface: #FFFFFF;
+      --text: #0F172A;
+      --muted: #475569;
+      --border: #E2E8F0;
+      --primary: #2563EB;
+      --code-bg: #F1F5F9;
+    }
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --bg: #020617;
+        --surface: #0F172A;
+        --text: #F8FAFC;
+        --muted: #94A3B8;
+        --border: #1E293B;
+        --primary: #60A5FA;
+        --code-bg: #1E293B;
+      }
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      background: var(--bg); color: var(--text); line-height: 1.55; padding: 12px;
+    }
+    main {
+      background: var(--surface); border: 1px solid var(--border);
+      border-radius: 12px; padding: 16px;
+    }
+    h1 { font-size: 20px; letter-spacing: -0.02em; margin-bottom: 6px; }
+    .meta {
+      font-size: 12px; color: var(--muted); margin-bottom: 14px;
+      padding-bottom: 10px; border-bottom: 1px solid var(--border);
+    }
+    h2 { font-size: 15px; margin: 16px 0 6px; color: var(--text); }
+    p, li { color: var(--muted); font-size: 13px; margin-bottom: 7px; }
+    strong { color: var(--text); }
+    ul { padding-left: 18px; margin-bottom: 8px; }
+    code {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 11.5px; background: var(--code-bg); padding: 1px 4px; border-radius: 4px;
+    }
+    a { color: var(--primary); }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>Privacy Policy — Zero-Trace Vault</h1>
+    <div class="meta">
+      <strong>Package:</strong> <code>com.zerotrace.vault</code> &bull;
+      <strong>Effective:</strong> December 29, 2026<br />
+      <strong>Contact:</strong> Developer contact email listed on the Google Play Store page.
+    </div>
+
+    <h2>1. Zero-Knowledge Local-First Architecture</h2>
+    <p>Zero-Trace Vault is designed so that <strong>your files, filenames, thumbnails, passwords, recovery phrases, and encryption keys never leave your device</strong> to any developer-operated server.</p>
+    <ul>
+      <li>We do <strong>not</strong> operate a relay server, file-storage cloud, user-account database, or advertising network.</li>
+      <li>All AES-256-GCM encryption, decryption, Argon2id key derivation, EXIF stripping, MP4 fast-start optimization, and media playback run <strong>100% locally on your Android device</strong> (with automatic CPU-to-GPU hardware offload when multitasking slows CPU speed).</li>
+      <li>We cannot view, reset, or recover your master password, Vault Master Key (VMK), 12-word recovery phrase, or encrypted <code>.encv</code> files.</li>
+    </ul>
+
+    <h2>2. Data Stored Locally &amp; Optional Cloud Storage</h2>
+    <ul>
+      <li><strong>Encrypted Containers (<code>.encv</code>):</strong> Stored inside app-private storage (<code>primary_vault_store</code> / <code>decoy_vault_store</code>) using opaque filenames, or exported to a folder you explicitly select via the Android Storage Access Framework (SAF).</li>
+      <li><strong>Optional Google Drive (<code>drive.file</code> scope):</strong> Only if you explicitly connect Google Drive, Zero-Trace Vault uses the least-privilege, non-sensitive <code>https://www.googleapis.com/auth/drive.file</code> scope to create and access solely your chosen vault folder (default <code>ZeroTraceVault/</code>) and opaque <code>.encv</code> files encrypted on-device beforehand. It never reads or lists any other files in your Drive, and OAuth access tokens are held only in volatile RAM (never written to disk).</li>
+      <li><strong>Optional WebDAV / S3-Compatible HTTPS Storage:</strong> Only if you configure your own HTTPS server or bucket (e.g., Nextcloud, OwnCloud, Synology NAS, AWS S3, Cloudflare R2, Backblaze B2, MinIO), encrypted <code>.encv</code> containers are uploaded directly over TLS <code>https://</code> with zero developer relay. Credentials are encrypted locally using an Android Keystore AES-256-GCM key.</li>
+      <li><strong>Key Metadata:</strong> Only password-wrapped, recovery-phrase-wrapped, and optional Android Keystore biometric-wrapped copies of your VMK are stored locally in <code>vault_header.json</code>. Plaintext passwords and unwrapped keys exist only in volatile RAM while unlocked and are zeroed on lock or timeout.</li>
+      <li><strong>Preferences &amp; Billing Cache:</strong> App settings (theme, speed mode, auto-lock) are stored in Jetpack DataStore. Purchase entitlement status for the 7-day offline grace window is encrypted using an Android Keystore AES-256-GCM key.</li>
+      <li><strong>Backups:</strong> Android Auto Backup is disabled (<code>android:allowBackup="false"</code>) so unexported vault keys and encrypted files are not automatically uploaded to cloud backup services.</li>
+    </ul>
+
+    <h2>3. Permissions Used</h2>
+    <ul>
+      <li><strong><code>INTERNET</code> / <code>ACCESS_NETWORK_STATE</code>:</strong> Used only for Google Play Billing verification and optional user-initiated direct HTTPS uploads or Range streaming requests to Google Drive (<code>drive.file</code>) or WebDAV/S3 endpoints you explicitly connect. Zero-Trace Vault never contacts developer analytics or tracking servers.</li>
+      <li><strong><code>USE_BIOMETRIC</code> / <code>USE_FINGERPRINT</code>:</strong> Used strictly on-device via AndroidX Biometric (Class 3 <code>CryptoObject</code>) and StrongBox/TEE hardware keystore to unlock your wrapped VMK. Biometric templates never leave your device's secure hardware.</li>
+      <li><strong><code>POST_NOTIFICATIONS</code> / <code>FOREGROUND_SERVICE</code> / <code>FOREGROUND_SERVICE_DATA_SYNC</code>:</strong> Used only when you explicitly start a background local encryption or user-initiated encrypted upload job (<code>WorkManager</code>) to display live progress and prevent OS interruption.</li>
+      <li><strong>File Access:</strong> Files and folders are selected strictly through the Android Storage Access Framework. Zero-Trace Vault does <strong>not</strong> request <code>READ_MEDIA_IMAGES</code>, <code>READ_MEDIA_VIDEO</code>, or <code>MANAGE_EXTERNAL_STORAGE</code>.</li>
+    </ul>
+
+    <h2>4. Google Play Billing &amp; Third-Party SDKs</h2>
+    <ul>
+      <li><strong>Google Play Billing Library (<code>9.2.1</code>):</strong> If you purchase or restore <strong>Zero-Trace Pro</strong> (<code>vault_pro_subscription</code> monthly/yearly or <code>vault_pro_lifetime</code> one-time unlock), payment processing, taxes, and entitlement management are handled directly by Google Play under <a href="https://policies.google.com/privacy">Google's Privacy Policy</a>.</li>
+      <li>Play Billing and its bundled Google transport library (<code>com.google.android.datatransport</code>) may transmit purchase tokens and diagnostic telemetry over encrypted HTTPS to Google Play services solely for billing, fraud prevention, and service reliability.</li>
+      <li>Zero-Trace Vault contains <strong>no ads</strong>, <strong>no ad-tracking SDKs</strong>, and <strong>no third-party AI/LLM APIs</strong>.</li>
+    </ul>
+
+    <h2>5. Data Retention &amp; Deletion</h2>
+    <ul>
+      <li>Zero-Trace Vault has <strong>no cloud user accounts</strong> to delete.</li>
+      <li>Delete any encrypted container inside the <strong>Vault</strong> tab at any time.</li>
+      <li>Uninstalling the app (or clearing App Storage in Android Settings) permanently removes all local vault keys, app-private <code>.encv</code> files, preferences, and cached billing state.</li>
+      <li><strong>Self-Contained Exports:</strong> Files exported with an <code>ECKEYF01</code> footer remain under your sole control wherever you save them; delete those exported files yourself when no longer needed.</li>
+      <li><strong>Subscriptions:</strong> Cancel or manage recurring subscriptions anytime in <strong>Google Play &rarr; Payments &amp; subscriptions &rarr; Subscriptions</strong>. Canceling stops future renewals while preserving full access to decrypt and export your existing <code>.encv</code> files.</li>
+    </ul>
+
+    <h2>6. Children's Privacy</h2>
+    <p>Zero-Trace Vault is a general-audience privacy and file-encryption utility and is not directed to children under 13.</p>
+  </main>
+</body>
+</html>

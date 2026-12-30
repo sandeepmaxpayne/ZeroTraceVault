@@ -27,7 +27,7 @@ object SubscriptionEntitlements {
     const val UNAVAILABLE_PRICE_LABEL = "Shown at Google Play checkout"
 
     const val PRIVACY_POLICY_URL =
-        "https://github.com/sandeepmaxpayne/ZeroTraceVault/blob/main/PRIVACY_POLICY.md"
+        "https://sandeepmaxpayne.github.io/ZeroTraceVault/privacy.html"
 
     fun manageSubscriptionsUrl(packageName: String): String =
         "https://play.google.com/store/account/subscriptions?sku=$PRO_SUBSCRIPTION_ID&package=$packageName"

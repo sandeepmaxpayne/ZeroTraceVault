@@ -45,7 +45,7 @@ fun SpeedModeSelectorCard(
             color = MaterialTheme.colorScheme.onSurface
         )
         Text(
-            text = "All modes use full AES-256-GCM (GPU primary → ARM AES-NI CPU fallback). Tiers adjust I/O buffer, concurrency, and background execution.",
+            text = "All tiers use full AES-256-GCM (Auto CPU → GPU offload when CPU is busy). Modes adjust I/O buffer, concurrency, and background execution.",
             style = CryptoBadgeTextStyle,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )

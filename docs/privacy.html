@@ -65,13 +65,15 @@
     <p>Zero-Trace Vault is designed so that <strong>your files, filenames, thumbnails, passwords, recovery phrases, and encryption keys never leave your device</strong> to any developer-operated server.</p>
     <ul>
       <li>We do <strong>not</strong> operate a relay server, file-storage cloud, user-account database, or advertising network.</li>
-      <li>All AES-256-GCM encryption, decryption, Argon2id key derivation, EXIF stripping, MP4 fast-start optimization, and media playback run <strong>100% locally on your Android device</strong>.</li>
+      <li>All AES-256-GCM encryption, decryption, Argon2id key derivation, EXIF stripping, MP4 fast-start optimization, and media playback run <strong>100% locally on your Android device</strong> (with automatic CPU-to-GPU hardware offload when multitasking slows CPU speed).</li>
       <li>We cannot view, reset, or recover your master password, Vault Master Key (VMK), 12-word recovery phrase, or encrypted <code>.encv</code> files.</li>
     </ul>
 
-    <h2>2. Data Stored Locally on Your Device</h2>
+    <h2>2. Data Stored Locally &amp; Optional Cloud Storage</h2>
     <ul>
       <li><strong>Encrypted Containers (<code>.encv</code>):</strong> Stored inside app-private storage (<code>primary_vault_store</code> / <code>decoy_vault_store</code>) using opaque filenames, or exported to a folder you explicitly select via the Android Storage Access Framework (SAF).</li>
+      <li><strong>Optional Google Drive (<code>drive.file</code> scope):</strong> Only if you explicitly connect Google Drive, Zero-Trace Vault uses the least-privilege, non-sensitive <code>https://www.googleapis.com/auth/drive.file</code> scope to create and access solely your chosen vault folder (default <code>ZeroTraceVault/</code>) and opaque <code>.encv</code> files encrypted on-device beforehand. It never reads or lists any other files in your Drive, and OAuth access tokens are held only in volatile RAM (never written to disk).</li>
+      <li><strong>Optional WebDAV / S3-Compatible HTTPS Storage:</strong> Only if you configure your own HTTPS server or bucket (e.g., Nextcloud, OwnCloud, Synology NAS, AWS S3, Cloudflare R2, Backblaze B2, MinIO), encrypted <code>.encv</code> containers are uploaded directly over TLS <code>https://</code> with zero developer relay. Credentials are encrypted locally using an Android Keystore AES-256-GCM key.</li>
       <li><strong>Key Metadata:</strong> Only password-wrapped, recovery-phrase-wrapped, and optional Android Keystore biometric-wrapped copies of your VMK are stored locally in <code>vault_header.json</code>. Plaintext passwords and unwrapped keys exist only in volatile RAM while unlocked and are zeroed on lock or timeout.</li>
       <li><strong>Preferences &amp; Billing Cache:</strong> App settings (theme, speed mode, auto-lock) are stored in Jetpack DataStore. Purchase entitlement status for the 7-day offline grace window is encrypted using an Android Keystore AES-256-GCM key.</li>
       <li><strong>Backups:</strong> Android Auto Backup is disabled (<code>android:allowBackup="false"</code>) so unexported vault keys and encrypted files are not automatically uploaded to cloud backup services.</li>
@@ -79,9 +81,9 @@
 
     <h2>3. Permissions Used</h2>
     <ul>
-      <li><strong><code>INTERNET</code> / <code>ACCESS_NETWORK_STATE</code>:</strong> Used only for Google Play Billing verification and optional user-initiated direct HTTPS Range requests to storage services you choose to connect. Zero-Trace Vault never contacts developer analytics or tracking servers.</li>
+      <li><strong><code>INTERNET</code> / <code>ACCESS_NETWORK_STATE</code>:</strong> Used only for Google Play Billing verification and optional user-initiated direct HTTPS uploads or Range streaming requests to Google Drive (<code>drive.file</code>) or WebDAV/S3 endpoints you explicitly connect. Zero-Trace Vault never contacts developer analytics or tracking servers.</li>
       <li><strong><code>USE_BIOMETRIC</code> / <code>USE_FINGERPRINT</code>:</strong> Used strictly on-device via AndroidX Biometric (Class 3 <code>CryptoObject</code>) and StrongBox/TEE hardware keystore to unlock your wrapped VMK. Biometric templates never leave your device's secure hardware.</li>
-      <li><strong><code>POST_NOTIFICATIONS</code> / <code>FOREGROUND_SERVICE</code> / <code>FOREGROUND_SERVICE_DATA_SYNC</code>:</strong> Used only when you explicitly start a background local encryption job (<code>WorkManager</code>) to display live encryption progress and prevent OS interruption.</li>
+      <li><strong><code>POST_NOTIFICATIONS</code> / <code>FOREGROUND_SERVICE</code> / <code>FOREGROUND_SERVICE_DATA_SYNC</code>:</strong> Used only when you explicitly start a background local encryption or user-initiated encrypted upload job (<code>WorkManager</code>) to display live progress and prevent OS interruption.</li>
       <li><strong>File Access (No Broad Storage Permissions):</strong> Files and folders are selected strictly through the Android Storage Access Framework. Zero-Trace Vault does <strong>not</strong> request <code>READ_MEDIA_IMAGES</code>, <code>READ_MEDIA_VIDEO</code>, or <code>MANAGE_EXTERNAL_STORAGE</code>.</li>
     </ul>
 

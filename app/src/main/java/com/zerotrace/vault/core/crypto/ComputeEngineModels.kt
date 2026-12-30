@@ -26,9 +26,10 @@ enum class ComputeBackend(
 }
 
 enum class ComputePreference(val label: String, val nativePref: Int) {
-    AUTO_GPU_PRIMARY("Auto (GPU Primary → CPU)", 0),
-    PREFER_VULKAN("Prefer Vulkan GPU", 1),
-    PREFER_GLES("Prefer OpenGL ES 3.1", 2),
+    AUTO_CPU_TO_GPU("Auto: CPU → GPU if Busy (Recommended)", 0),
+    AUTO_GPU_PRIMARY("GPU Primary → CPU Fallback", 0),
+    PREFER_VULKAN("Vulkan Compute GPU", 1),
+    PREFER_GLES("OpenGL ES 3.1 GPU", 2),
     FORCE_CPU("CPU Only (ARMv8 AES)", 3)
 }
 

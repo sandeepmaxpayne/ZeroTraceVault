@@ -61,6 +61,7 @@ import androidx.compose.ui.unit.dp
 import com.zerotrace.vault.billing.BillingManager
 import com.zerotrace.vault.billing.SubscriptionEntitlements
 import com.zerotrace.vault.core.security.findActivity
+import com.zerotrace.vault.ui.components.PrivacyPolicyDialog
 import com.zerotrace.vault.ui.components.StatusPill
 import com.zerotrace.vault.ui.components.VaultCard
 import com.zerotrace.vault.ui.theme.CryptoBadgeTextStyle
@@ -85,6 +86,7 @@ fun ProPaywallScreen(
     val context = LocalContext.current
     val subState by billingManager.state.collectAsState()
     var selectedPlanId by remember { mutableStateOf(SubscriptionEntitlements.PLAN_YEARLY) }
+    var showPrivacyDialog by remember { mutableStateOf(false) }
 
     LaunchedEffect(Unit) {
         billingManager.clearFeedback()
@@ -450,10 +452,7 @@ fun ProPaywallScreen(
                     Text("Restore Purchases", style = MaterialTheme.typography.bodySmall)
                 }
                 TextButton(
-                    onClick = {
-                        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(SubscriptionEntitlements.PRIVACY_POLICY_URL))
-                        runCatching { context.startActivity(intent) }
-                    }
+                    onClick = { showPrivacyDialog = true }
                 ) {
                     Text("Privacy Policy", style = MaterialTheme.typography.bodySmall)
                 }
@@ -472,6 +471,10 @@ fun ProPaywallScreen(
                 }
             }
         }
+    }
+
+    if (showPrivacyDialog) {
+        PrivacyPolicyDialog(onDismiss = { showPrivacyDialog = false })
     }
 }
 

@@ -141,42 +141,44 @@ class CloudVaultStore(private val context: Context) {
         }
     }
 
-    private fun decryptConfig(encoded: String): CloudVaultConfig? = try {
-        val packed = Base64.getDecoder().decode(encoded)
-        if (packed.size < 14) return null
-        val ivLen = packed[0].toInt() and 0xFF
-        if (ivLen !in 12..16 || packed.size <= 1 + ivLen + 16) return null
-        val iv = packed.copyOfRange(1, 1 + ivLen)
-        val ct = packed.copyOfRange(1 + ivLen, packed.size)
-        val secretKey = getKeyOrNull() ?: return null
-        val cipher = Cipher.getInstance(TRANSFORMATION)
-        cipher.init(Cipher.DECRYPT_MODE, secretKey, GCMParameterSpec(128, iv))
-        val plain = cipher.doFinal(ct)
-        val json = JSONObject(String(plain, Charsets.UTF_8))
-        val proto = runCatching {
-            RemoteProtocol.valueOf(json.optString("remoteProtocol", RemoteProtocol.WEBDAV.name))
-        }.getOrDefault(RemoteProtocol.WEBDAV)
-        CloudVaultConfig(
-            driveConnected = json.optBoolean("driveConnected", false),
-            driveFolderName = CloudPathHelper.sanitizeFolderName(
-                json.optString("driveFolderName", CloudPathHelper.DEFAULT_CLOUD_FOLDER)
-            ),
-            driveFolderId = json.optString("driveFolderId", "").takeIf { it.isNotBlank() },
-            remoteProtocol = proto,
-            remoteEndpointUrl = json.optString("remoteEndpointUrl", ""),
-            remoteFolderName = CloudPathHelper.sanitizeFolderName(
-                json.optString("remoteFolderName", CloudPathHelper.DEFAULT_CLOUD_FOLDER)
-            ),
-            webdavUsername = json.optString("webdavUsername", ""),
-            webdavPassword = json.optString("webdavPassword", ""),
-            webdavBearerToken = json.optString("webdavBearerToken", ""),
-            s3Bucket = json.optString("s3Bucket", ""),
-            s3Region = json.optString("s3Region", "us-east-1"),
-            s3AccessKey = json.optString("s3AccessKey", ""),
-            s3SecretKey = json.optString("s3SecretKey", "")
-        )
-    } catch (_: Throwable) {
-        null
+    private fun decryptConfig(encoded: String): CloudVaultConfig? {
+        return try {
+            val packed = Base64.getDecoder().decode(encoded)
+            if (packed.size < 14) return null
+            val ivLen = packed[0].toInt() and 0xFF
+            if (ivLen !in 12..16 || packed.size <= 1 + ivLen + 16) return null
+            val iv = packed.copyOfRange(1, 1 + ivLen)
+            val ct = packed.copyOfRange(1 + ivLen, packed.size)
+            val secretKey = getKeyOrNull() ?: return null
+            val cipher = Cipher.getInstance(TRANSFORMATION)
+            cipher.init(Cipher.DECRYPT_MODE, secretKey, GCMParameterSpec(128, iv))
+            val plain = cipher.doFinal(ct)
+            val json = JSONObject(String(plain, Charsets.UTF_8))
+            val proto = runCatching {
+                RemoteProtocol.valueOf(json.optString("remoteProtocol", RemoteProtocol.WEBDAV.name))
+            }.getOrDefault(RemoteProtocol.WEBDAV)
+            CloudVaultConfig(
+                driveConnected = json.optBoolean("driveConnected", false),
+                driveFolderName = CloudPathHelper.sanitizeFolderName(
+                    json.optString("driveFolderName", CloudPathHelper.DEFAULT_CLOUD_FOLDER)
+                ),
+                driveFolderId = json.optString("driveFolderId", "").takeIf { it.isNotBlank() },
+                remoteProtocol = proto,
+                remoteEndpointUrl = json.optString("remoteEndpointUrl", ""),
+                remoteFolderName = CloudPathHelper.sanitizeFolderName(
+                    json.optString("remoteFolderName", CloudPathHelper.DEFAULT_CLOUD_FOLDER)
+                ),
+                webdavUsername = json.optString("webdavUsername", ""),
+                webdavPassword = json.optString("webdavPassword", ""),
+                webdavBearerToken = json.optString("webdavBearerToken", ""),
+                s3Bucket = json.optString("s3Bucket", ""),
+                s3Region = json.optString("s3Region", "us-east-1"),
+                s3AccessKey = json.optString("s3AccessKey", ""),
+                s3SecretKey = json.optString("s3SecretKey", "")
+            )
+        } catch (_: Throwable) {
+            null
+        }
     }
 
     private fun getKeyOrNull(): SecretKey? = runCatching {
