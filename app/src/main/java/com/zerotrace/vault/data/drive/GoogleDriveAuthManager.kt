@@ -4,8 +4,6 @@ import android.app.Activity
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
-import android.content.pm.PackageManager
-import android.os.Build
 import com.google.android.gms.auth.api.identity.AuthorizationRequest
 import com.google.android.gms.auth.api.identity.ClearTokenRequest
 import com.google.android.gms.auth.api.identity.Identity
@@ -18,7 +16,6 @@ import kotlinx.coroutines.withContext
 import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLEncoder
-import java.security.MessageDigest
 import kotlin.coroutines.resume
 
 sealed interface DriveAuthOutcome {
@@ -92,43 +89,32 @@ class GoogleDriveAuthManager(
     /**
      * Extracts the OAuth2 access token from the ActivityResult returned by launching
      * [DriveAuthOutcome.ResolutionRequired.pendingIntent].
-     * Always inspects [data] even when [resultCode] != RESULT_OK so Google Play Services
-     * error codes (e.g. UNREGISTERED_ON_API_CONSOLE / 10 DEVELOPER_ERROR) are surfaced accurately.
      */
     suspend fun handleConsentResult(
         activityContext: Context,
         resultCode: Int,
         data: Intent?
     ): DriveAuthOutcome {
-        val sha1 = getInstalledSigningSha1()
         if (data == null) {
-            return DriveAuthOutcome.Failed(
-                "Consent returned code=$resultCode (no data). " +
-                    "If no popup stayed open, verify Android OAuth SHA-1 matches:\n$sha1"
-            )
+            return if (resultCode == Activity.RESULT_CANCELED) {
+                DriveAuthOutcome.Failed("Google Drive connection canceled (code $resultCode).")
+            } else {
+                DriveAuthOutcome.Failed("Unable to connect Google Drive (code $resultCode). Please try again.")
+            }
         }
         return try {
             val result = Identity.getAuthorizationClient(activityContext)
                 .getAuthorizationResultFromIntent(data)
             val token = result.accessToken
-            if (resultCode == Activity.RESULT_OK && !token.isNullOrBlank()) {
-                cacheToken(token)
-                cloudStore.update { it.copy(driveConnected = true) }
-                DriveAuthOutcome.Authorized(token)
-            } else if (!token.isNullOrBlank()) {
+            if (!token.isNullOrBlank()) {
                 cacheToken(token)
                 cloudStore.update { it.copy(driveConnected = true) }
                 DriveAuthOutcome.Authorized(token)
             } else {
-                DriveAuthOutcome.Failed(
-                    "Authorization returned code=$resultCode with no access token. " +
-                        "Extras: ${describeSafeExtras(data)}\nApp SHA-1: $sha1"
-                )
+                DriveAuthOutcome.Failed("Unable to connect Google Drive (code $resultCode). Please try again.")
             }
         } catch (t: Throwable) {
-            DriveAuthOutcome.Failed(
-                "${friendlyAuthError(t)} (resultCode=$resultCode)\nApp SHA-1: $sha1"
-            )
+            DriveAuthOutcome.Failed("${friendlyAuthError(t)} (code $resultCode)")
         }
     }
 
@@ -185,38 +171,6 @@ class GoogleDriveAuthManager(
         return true
     }
 
-    fun getInstalledSigningSha1(): String = runCatching {
-        val pm = appContext.packageManager
-        val certBytes = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-            val info = pm.getPackageInfo(appContext.packageName, PackageManager.GET_SIGNING_CERTIFICATES)
-            val signingInfo = info.signingInfo
-            val sigs = if (signingInfo?.hasMultipleSigners() == true) {
-                signingInfo.apkContentsSigners
-            } else {
-                signingInfo?.signingCertificateHistory
-            }
-            sigs?.firstOrNull()?.toByteArray()
-        } else {
-            @Suppress("DEPRECATION")
-            val info = pm.getPackageInfo(appContext.packageName, PackageManager.GET_SIGNATURES)
-            @Suppress("DEPRECATION")
-            info.signatures?.firstOrNull()?.toByteArray()
-        } ?: return@runCatching "unavailable"
-        val digest = MessageDigest.getInstance("SHA-1").digest(certBytes)
-        digest.joinToString(":") { "%02X".format(it) }
-    }.getOrDefault("unavailable")
-
-    private fun describeSafeExtras(intent: Intent): String = runCatching {
-        val extras = intent.extras ?: return@runCatching "none"
-        val keys = extras.keySet().filterNot { k ->
-            k.contains("token", ignoreCase = true) || k.contains("secret", ignoreCase = true)
-        }
-        if (keys.isEmpty()) "none" else keys.joinToString(", ") { k ->
-            val v = @Suppress("DEPRECATION") extras.get(k)?.toString()?.take(120)
-            "$k=$v"
-        }
-    }.getOrDefault("unreadable")
-
     private fun cacheToken(token: String) {
         cachedToken = token
         cachedExpiresAtMs = System.currentTimeMillis() + TOKEN_TTL_MS
@@ -226,27 +180,14 @@ class GoogleDriveAuthManager(
         if (t is ApiException) {
             val code = t.statusCode
             val codeName = CommonStatusCodes.getStatusCodeString(code)
-            val detail = t.statusMessage?.takeIf { it.isNotBlank() } ?: t.message.orEmpty()
             return when {
-                code == 10 || detail.contains("DEVELOPER_ERROR", ignoreCase = true) ||
-                    detail.contains("UNREGISTERED_ON_API_CONSOLE", ignoreCase = true) ->
-                    "OAuth mismatch [$code $codeName]: $detail. Match package com.zerotrace.vault + exact App SHA-1 in Google Cloud Console."
                 code == 16 || code == 12501 ->
-                    "Canceled [$code $codeName]: $detail"
+                    "Google Drive connection canceled [$code $codeName]."
                 else ->
-                    "Google Drive auth error [$code $codeName]: $detail"
+                    "Google Drive connection failed [$code $codeName]. Please try again."
             }
         }
-        val msg = t.message.orEmpty()
-        return when {
-            msg.contains("10:") || msg.contains("DEVELOPER_ERROR", ignoreCase = true) ||
-                msg.contains("UNREGISTERED_ON_API_CONSOLE", ignoreCase = true) ->
-                "OAuth mismatch: $msg"
-            msg.contains("12501") || msg.contains("canceled", ignoreCase = true) ->
-                "Google Drive sign-in canceled: $msg"
-            msg.isNotBlank() -> "Google Drive auth error: $msg"
-            else -> "Google Drive authorization failed (${t::class.simpleName})."
-        }
+        return "Unable to connect Google Drive. Please try again."
     }
 
     companion object {
